@@ -11,7 +11,7 @@ Fetch this repository and sa-motion, read the current issue comments, and identi
 2. Bakers write only their own entity. Use `[TemporaryBakingType]` buffers and a baking system for other entities.
 3. Blobs are accessed by `ref`.
 4. Enter Play from the main scene, never with the subscene open directly. Wait about 30 s for streaming.
-5. CLI form is `unity command <group> <name>`. Run tests with `unity command test run --mode EditMode --filter SA.Tests --filter_type assembly --include_explicit true`.
+5. CLI form is `unity command <group> <name>`. Run tests with `unity command test run --mode EditMode --filter SA.Tests --filter-type assembly` (Unity CLI 1.0.0-beta.15 rejects `--filter_type` with INVALID_COMMAND_ARGS).
 6. `Debug.Log` from eval rarely shows. Write files under `Temp/sa/` and read them.
 7. HLSL does not allow structs in `?:`. Use `if`.
 8. An unfocused Editor throttles Play mode to about 1 frame per second. Measure with the explicit `Benchmarks` tests, not Play mode.
