@@ -34,7 +34,7 @@ namespace SA.Editor
             foreach (var bone in authoring.ExtraBones)
                 if (bone != null)
                     DependsOn(bone);
-            var animator = authoring.GetComponentInChildren<Animator>(true);
+            var animator = GetComponentInChildren<Animator>();
             if (animator != null)
             {
                 DependsOn(animator);
@@ -73,9 +73,7 @@ namespace SA.Editor
                 if (skin.Rig == authoring)
                 {
                     DependsOn(skin);
-                    var filter = skin.GetComponent<MeshFilter>();
-                    if (filter != null)
-                        DependsOn(filter);
+                    var filter = GetComponent<MeshFilter>(skin);
                     var mesh = filter != null ? filter.sharedMesh : null;
                     DependsOn(mesh);
                     skins.Add(skin);
@@ -95,7 +93,7 @@ namespace SA.Editor
             foreach (var mask in masks)
                 if (!names.Add("mask:" + mask.name))
                     errors.Add($"two masks are named '{mask.name}'. Mask names must be unique per rig.");
-            if (authoring.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0)
+            if (GetComponentsInChildren<SkinnedMeshRenderer>().Length > 0)
                 errors.Add("a SkinnedMeshRenderer is still under the rig. Run Tools/SA/Convert Skinned Mesh Renderers.");
 
             var skeleton = RigBuilder.Skeleton(root, clips, skins, errors, authoring.ExtraBones);
@@ -112,7 +110,7 @@ namespace SA.Editor
                 RigBuilder.ValidateSkin(skins[i], meshes[i], skeletonSet, errors);
             var cpu = authoring.Engine == Engine.Cpu || authoring.Inertialize || authoring.FootIK || features.Length > 0;
             if (!cpu)
-                foreach (var renderer in authoring.GetComponentsInChildren<Renderer>(true))
+                foreach (var renderer in GetComponentsInChildren<Renderer>())
                     if (!renderer.TryGetComponent<SkinAuthoring>(out _))
                         for (var t = renderer.transform; t != null && t != root; t = t.parent)
                             if (skeletonSet.Contains(t))

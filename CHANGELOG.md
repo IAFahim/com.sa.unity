@@ -1,3 +1,14 @@
+0.3.8
+-----
+
+- Clip frame count no longer gains a frame when an FBX clip length lands a float step above a whole frame (0.93335 s at 60 Hz is 56.001 frames): the extra frame stretched playback by up to one frame by clip end, which read 10.4 deg on the head in Frank Slash Pack `GreatSword_Die03`. `RigBuilder.FrameCount` absorbs up to 0.01-0.05 frames of overshoot; the clip key now includes the frame count, so cached clip blobs rebake. A `SampleRate` of 0 or less uses the clip's own frame rate (30 when it has none).
+- Transforms that clips animate but no skin uses (sword roots, props) join the skeleton, so their motion plays.
+- A `MeshRenderer` under a bone skins rigidly to that bone (one bone, no bindposes, weight 1).
+- Root transform motion is sampled with the rig at the origin, so a character placed away from the origin plays the same clip.
+- Render bounds grow by every clip's bone motion envelope, so a far-travelling clip is not culled.
+- Converted materials copy the URP Lit inputs (workflow, metallic or specular maps, smoothness channel, normal, parallax, occlusion, emission, detail maps, cull, highlights, reflections, shadows) and refresh an existing SA material instead of keeping stale values.
+- A Humanoid model whose clips are all Generic no longer gets the Humanoid avatar.
+
 0.3.7
 -----
 
