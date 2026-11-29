@@ -10,7 +10,7 @@ using Hash128 = Unity.Entities.Hash128;
 
 namespace SA.Editor
 {
-    public static class RigBuilder
+    internal static class RigBuilder
     {
         public static uint Hash(string name)
         {

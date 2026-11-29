@@ -31,8 +31,8 @@ namespace SA
         NativeArray<float4x4> identityMatrix;
 
         public GraphicsBuffer SkinMatrixBuffer => pipeline?.SkinMatrices.Buffer;
-        public GraphicsBuffer PoseBuffer => pipeline?.Poses.Buffer;
-        public int PoseBase(Entity rigEntity) => EntityManager.HasComponent<PoseSlot>(rigEntity) ? EntityManager.GetComponentData<PoseSlot>(rigEntity).Base : -1;
+        internal GraphicsBuffer PoseBuffer => pipeline?.Poses.Buffer;
+        internal int PoseBase(Entity rigEntity) => EntityManager.HasComponent<PoseSlot>(rigEntity) ? EntityManager.GetComponentData<PoseSlot>(rigEntity).Base : -1;
         internal GpuRegistry Registry => pipeline?.Registry;
 
         protected override void OnCreate()
