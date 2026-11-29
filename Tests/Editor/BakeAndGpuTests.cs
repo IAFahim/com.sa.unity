@@ -216,6 +216,206 @@ namespace SA.Tests
         }
 
         [Test]
+        public void DiscoversExtraAnimatedSiblingBoneAndResolvesNativeClipSampleRate()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var hips = Node("Hips", root, Vector3.up, Quaternion.identity);
+            var weapon = Node("Weapon", root, Vector3.right, Quaternion.identity);
+            var mesh = new Mesh();
+            mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
+            mesh.triangles = new[] { 0, 1, 2 };
+            mesh.bindposes = new[] { Matrix4x4.identity };
+            using (var counts = new NativeArray<byte>(new byte[] { 1, 1, 1 }, Allocator.Temp))
+            using (var weights = new NativeArray<BoneWeight1>(new[] { new BoneWeight1 { boneIndex = 0, weight = 1f }, new BoneWeight1 { boneIndex = 0, weight = 1f }, new BoneWeight1 { boneIndex = 0, weight = 1f } }, Allocator.Temp))
+                mesh.SetBoneWeights(counts, weights);
+            created.Add(mesh);
+            var mf = hips.gameObject.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+            var skin = hips.gameObject.AddComponent<SkinAuthoring>();
+            skin.Bones = new[] { hips };
+            var clip = new AnimationClip { frameRate = 60f };
+            clip.SetCurve("Weapon", typeof(Transform), "m_LocalPosition.y", AnimationCurve.Linear(0f, 0f, 1f, 2f));
+            created.Add(clip);
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new[] { skin }, errors);
+            Assert.IsEmpty(errors);
+            CollectionAssert.Contains(skeleton, weapon);
+            Assert.AreEqual(60f, RigBuilder.ResolveSampleRate(clip, 0f));
+            Assert.AreEqual(61, RigBuilder.FrameCount(clip, 0f));
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var clipId = RigBuilder.ClipKey(root, clip, 0f, rigId, false, null);
+            var baked = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, clipId);
+            try
+            {
+                Assert.AreEqual(61, baked.Value.FrameCount);
+                var weaponIdx = skeleton.IndexOf(weapon);
+                Assert.AreEqual(2f, baked.Value.Samples[60 * skeleton.Count + weaponIdx].Position.y, 1e-4f);
+            }
+            finally
+            {
+                baked.Dispose();
+            }
+        }
+
+        [Test]
+        public void RigidMeshRendererUnderBoneValidatesAndSkinsWithGpuPipeline()
+        {
+            TestRigs.RequireGpu();
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var hand = Node("Hand", root, new Vector3(1f, 2f, 0f), Quaternion.identity);
+            var sword = Node("Sword", hand, new Vector3(0f, 0.5f, 0f), Quaternion.identity);
+            var mesh = new Mesh();
+            mesh.vertices = new[] { new Vector3(0f, 0f, 0f), new Vector3(0f, 1f, 0f), new Vector3(1f, 0f, 0f) };
+            mesh.normals = new[] { Vector3.forward, Vector3.forward, Vector3.forward };
+            mesh.triangles = new[] { 0, 1, 2 };
+            created.Add(mesh);
+            var mf = sword.gameObject.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+            var skin = sword.gameObject.AddComponent<SkinAuthoring>();
+            skin.Bones = new[] { sword };
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(root, System.Array.Empty<AnimationClip>(), new[] { skin }, errors);
+            RigBuilder.ValidateSkin(skin, mesh, new HashSet<Transform>(skeleton), errors);
+            Assert.IsEmpty(errors);
+            var skinBlob = RigBuilder.BuildSkin(root, skeleton, skin, mesh, new Hash128(11, 12, 13, 14));
+            try
+            {
+                Assert.AreEqual(1, skinBlob.Value.Bones.Length);
+                Assert.AreEqual(3, skinBlob.Value.Influences.Length);
+                var meshFromRig = RigBuilder.MeshFromRig(root, sword);
+                var expectedWorld = (float4x4)sword.localToWorldMatrix;
+                var pose = new BonePose { Position = (float3)hand.localPosition + math.rotate((quaternion)hand.localRotation, (float3)sword.localPosition), Rotation = math.mul((quaternion)hand.localRotation, (quaternion)sword.localRotation), Scale = new float3(1f, 1f, 1f) };
+                var worldFromBone = PoseAlgebra.Affine(pose);
+                var combined = PoseAlgebra.Mul(meshFromRig, PoseAlgebra.Mul(worldFromBone, skinBlob.Value.Bindposes[0]));
+                AssertNear(PoseAlgebra.Affine(float4x4.identity), new float4x4(new float4(combined.c0, 0f), new float4(combined.c1, 0f), new float4(combined.c2, 0f), new float4(combined.c3, 1f)));
+                Assert.AreEqual(expectedWorld.c3.xyz.y, worldFromBone.c3.y, 1e-4f);
+            }
+            finally
+            {
+                skinBlob.Dispose();
+            }
+        }
+
+        [Test]
+        public void FrameCountAvoidsFloatCeilingOvershootOnExactThirtyFpsDurations()
+        {
+            var clip28 = new AnimationClip { frameRate = 30f };
+            clip28.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 28f / 30f, 1f));
+            var clip25 = new AnimationClip { frameRate = 30f };
+            clip25.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 25f / 30f, 1f));
+            var clip35 = new AnimationClip { frameRate = 30f };
+            clip35.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 35f / 30f, 1f));
+            var clip38 = new AnimationClip { frameRate = 30f };
+            clip38.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 38f / 30f, 1f));
+            var clip1s = new AnimationClip { frameRate = 30f };
+            clip1s.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 1f, 1f));
+            var clip60 = new AnimationClip { frameRate = 60f };
+            clip60.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 1f, 1f));
+            created.Add(clip28);
+            created.Add(clip25);
+            created.Add(clip35);
+            created.Add(clip38);
+            created.Add(clip1s);
+            created.Add(clip60);
+            Assert.AreEqual(29, RigBuilder.FrameCount(clip28, 0f));
+            Assert.AreEqual(26, RigBuilder.FrameCount(clip25, 0f));
+            Assert.AreEqual(36, RigBuilder.FrameCount(clip35, 0f));
+            Assert.AreEqual(39, RigBuilder.FrameCount(clip38, 0f));
+            Assert.AreEqual(31, RigBuilder.FrameCount(clip1s, 0f));
+            Assert.AreEqual(61, RigBuilder.FrameCount(clip60, 0f));
+        }
+
+        [Test]
+        public void FrameCountAbsorbsFbxQuantizationOvershootWithoutUndersamplingFractionalDurations()
+        {
+            var created = new List<UnityEngine.Object>();
+            try
+            {
+                AnimationClip MakeClip(float length, float fps)
+                {
+                    var clip = new AnimationClip { frameRate = fps };
+                    clip.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, length, 1f));
+                    created.Add(clip);
+                    return clip;
+                }
+
+                Assert.AreEqual(51, RigBuilder.FrameCount(MakeClip(54614f / 65536f, 60f), 0f));
+                Assert.AreEqual(57, RigBuilder.FrameCount(MakeClip(61168f / 65536f, 60f), 0f));
+                Assert.AreEqual(131, RigBuilder.FrameCount(MakeClip(141996f / 65536f, 60f), 0f));
+                Assert.AreEqual(221, RigBuilder.FrameCount(MakeClip(240300f / 65536f, 60f), 0f));
+                Assert.AreEqual(3, RigBuilder.FrameCount(MakeClip(1.4f / 30f, 30f), 0f));
+                Assert.AreEqual(32, RigBuilder.FrameCount(MakeClip(30.3f / 30f, 30f), 0f));
+                Assert.AreEqual(600001, RigBuilder.FrameCount(MakeClip(10000f, 60f), 0f));
+            }
+            finally
+            {
+                for (var i = 0; i < created.Count; i++)
+                    UnityEngine.Object.DestroyImmediate(created[i]);
+            }
+        }
+
+        [Test]
+        public void BuildClipRootTransformAnimationIsInvariantToWorldRootOffset()
+        {
+            var root = new GameObject("Root").transform;
+            root.SetPositionAndRotation(new Vector3(100f, 0f, 0f), Quaternion.Euler(0f, 90f, 0f));
+            var child = new GameObject("Child").transform;
+            child.SetParent(root, false);
+            var meshObj = new GameObject("Mesh");
+            meshObj.transform.SetParent(child, false);
+            var mesh = new Mesh { vertices = new[] { Vector3.zero, Vector3.right, Vector3.up }, triangles = new[] { 0, 1, 2 }, bindposes = new[] { Matrix4x4.identity }, boneWeights = new[] { new BoneWeight { boneIndex0 = 0, weight0 = 1f }, new BoneWeight { boneIndex0 = 0, weight0 = 1f }, new BoneWeight { boneIndex0 = 0, weight0 = 1f } } };
+            var mf = meshObj.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+            var skin = meshObj.AddComponent<SkinAuthoring>();
+            skin.Bones = new[] { child };
+            var clip = new AnimationClip { frameRate = 30f };
+            clip.SetCurve("", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Constant(0f, 1f, 1.8f));
+            created.Add(root.gameObject);
+            created.Add(mesh);
+            created.Add(clip);
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new[] { skin }, new List<string>(), new[] { child });
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var clipId = RigBuilder.ClipKey(root, clip, 0f, rigId, false, null);
+            var baked = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, clipId, false, null, null);
+            try
+            {
+                Assert.AreEqual(1.8f, baked.Value.Samples[0].Position.x, 1e-3f);
+                Assert.AreEqual(0f, baked.Value.Samples[0].Position.y, 1e-3f);
+                Assert.AreEqual(0f, baked.Value.Samples[0].Position.z, 1e-3f);
+            }
+            finally
+            {
+                baked.Dispose();
+            }
+        }
+
+        [Test]
+        public void MotionEnvelopeAndExpandedBoundsCoverRootMotionAndRotatedSkinSpace()
+        {
+            var root = new GameObject("Root").transform;
+            var hips = new GameObject("Hips").transform;
+            hips.SetParent(root, false);
+            hips.localPosition = new Vector3(0f, 1f, 0f);
+            created.Add(root.gameObject);
+            var clip = new AnimationClip { frameRate = 30f };
+            clip.SetCurve("Hips", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 1f, -10f));
+            clip.SetCurve("Hips", typeof(Transform), "m_LocalPosition.y", AnimationCurve.Linear(0f, 1f, 1f, 9f));
+            created.Add(clip);
+            var skeleton = new List<Transform> { hips };
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var clipId = RigBuilder.ClipKey(root, clip, 0f, rigId, false, null);
+            using var rig = RigBuilder.BuildRig(skeleton, rigId);
+            using var bakedClip = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, clipId, false, null, null);
+            RigBuilder.MotionEnvelope(ref rig.Value, new List<BlobAssetReference<Clip>> { bakedClip }, out var minDelta, out var maxDelta);
+            Assert.LessOrEqual(minDelta.x, -9.9f);
+            Assert.GreaterOrEqual(maxDelta.y, 7.9f);
+            var rot = float3x3.RotateX(-math.PI * 0.5f);
+            var expanded = RigBuilder.ExpandedBounds(new Bounds(Vector3.zero, new Vector3(1f, 2f, 1f)), new float3x4(rot.c0, rot.c1, rot.c2, float3.zero), minDelta, maxDelta);
+            Assert.LessOrEqual(expanded.Min.x, -10.4f);
+            Assert.LessOrEqual(expanded.Min.z, -8.4f);
+        }
+
+        [Test]
         public void PackageSourceHasNoCommentsReflectionLegacyInputOrRukhanka()
         {
             var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath("Packages/com.sa.unity");

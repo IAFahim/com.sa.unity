@@ -34,7 +34,7 @@ namespace SA.Editor
             foreach (var bone in authoring.ExtraBones)
                 if (bone != null)
                     DependsOn(bone);
-            var animator = GetComponentInChildren<Animator>();
+            var animator = authoring.GetComponentInChildren<Animator>(true);
             if (animator != null)
             {
                 DependsOn(animator);
@@ -73,15 +73,17 @@ namespace SA.Editor
                 if (skin.Rig == authoring)
                 {
                     DependsOn(skin);
-                    var filter = GetComponent<MeshFilter>(skin);
+                    var filter = skin.GetComponent<MeshFilter>();
+                    if (filter != null)
+                        DependsOn(filter);
                     var mesh = filter != null ? filter.sharedMesh : null;
                     DependsOn(mesh);
                     skins.Add(skin);
                     meshes.Add(mesh);
                 }
 
-            if (!(authoring.SampleRate > 0f) || !math.isfinite(authoring.SampleRate))
-                errors.Add("SampleRate must be greater than 0.");
+            if (authoring.SampleRate < 0f || !math.isfinite(authoring.SampleRate))
+                errors.Add("SampleRate must be 0 (native clip FPS) or greater.");
             if (authoring.Autoplay != null && !clips.Contains(authoring.Autoplay))
                 errors.Add($"Autoplay clip '{authoring.Autoplay.name}' is not in Clips.");
             if (clips.Count >= ushort.MaxValue || masks.Count >= ushort.MaxValue)
@@ -93,7 +95,7 @@ namespace SA.Editor
             foreach (var mask in masks)
                 if (!names.Add("mask:" + mask.name))
                     errors.Add($"two masks are named '{mask.name}'. Mask names must be unique per rig.");
-            if (GetComponentsInChildren<SkinnedMeshRenderer>().Length > 0)
+            if (authoring.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0)
                 errors.Add("a SkinnedMeshRenderer is still under the rig. Run Tools/SA/Convert Skinned Mesh Renderers.");
 
             var skeleton = RigBuilder.Skeleton(root, clips, skins, errors, authoring.ExtraBones);
@@ -110,13 +112,14 @@ namespace SA.Editor
                 RigBuilder.ValidateSkin(skins[i], meshes[i], skeletonSet, errors);
             var cpu = authoring.Engine == Engine.Cpu || authoring.Inertialize || authoring.FootIK || features.Length > 0;
             if (!cpu)
-                foreach (var renderer in GetComponentsInChildren<Renderer>())
-                    for (var t = renderer.transform; t != null && t != root; t = t.parent)
-                        if (skeletonSet.Contains(t))
-                        {
-                            errors.Add($"renderer '{renderer.name}' sits under bone '{t.name}'. GPU rigs cannot carry rigid attachments; use Engine.Cpu or skin it.");
-                            break;
-                        }
+                foreach (var renderer in authoring.GetComponentsInChildren<Renderer>(true))
+                    if (!renderer.TryGetComponent<SkinAuthoring>(out _))
+                        for (var t = renderer.transform; t != null && t != root; t = t.parent)
+                            if (skeletonSet.Contains(t))
+                            {
+                                errors.Add($"renderer '{renderer.name}' sits under bone '{t.name}'. GPU rigs cannot carry rigid attachments; use Engine.Cpu or skin it.");
+                                break;
+                            }
 
             if (errors.Count > 0)
             {
@@ -139,14 +142,15 @@ namespace SA.Editor
             foreach (var clip in clips)
             {
                 var inPlace = authoring.IsInPlace(clip);
-                var id = RigBuilder.ClipKey(root, clip, authoring.SampleRate, rigId, inPlace, authoring.MotionBone);
+                var sampleRate = RigBuilder.ResolveSampleRate(clip, authoring.SampleRate);
+                var id = RigBuilder.ClipKey(root, clip, sampleRate, rigId, inPlace, authoring.MotionBone);
                 var fit = ClipCompatibility.Of(clip.isHumanMotion, humanoid);
                 if (fit != ClipFit.Fits)
                     Debug.LogWarning($"SA: {authoring.name}: clip '{clip.name}' {ClipCompatibility.Advice(fit)}", authoring);
                 if (!TryGetBlobAssetReference(id, out BlobAssetReference<Clip> asset))
                 {
                     var notes = fit == ClipFit.Fits ? new List<string>() : null;
-                    asset = RigBuilder.BuildClip(root, skeleton, clip, authoring.SampleRate, rigId, id, inPlace, authoring.MotionBone, notes);
+                    asset = RigBuilder.BuildClip(root, skeleton, clip, sampleRate, rigId, id, inPlace, authoring.MotionBone, notes);
                     if (notes != null)
                         foreach (var note in notes)
                             Debug.LogWarning($"SA: {authoring.name}: clip '{clip.name}' {note}", authoring);
@@ -193,9 +197,12 @@ namespace SA.Editor
                     Fade = 1f
                 });
 
+            var keptForSkins = new HashSet<Transform>();
+            foreach (var skinAuth in skins)
+                keptForSkins.Add(skinAuth.transform);
             var boneEntities = new NativeArray<Entity>(skeleton.Count, Allocator.Temp);
             for (var b = 0; b < skeleton.Count; b++)
-                boneEntities[b] = GetEntity(skeleton[b], cpu ? TransformUsageFlags.Dynamic : TransformUsageFlags.None);
+                boneEntities[b] = GetEntity(skeleton[b], cpu || keptForSkins.Contains(skeleton[b]) ? TransformUsageFlags.Dynamic : TransformUsageFlags.None);
             if (cpu)
             {
                 AddComponent<CpuEngine>(entity);
@@ -212,10 +219,15 @@ namespace SA.Editor
             foreach (var bone in boneEntities)
                 baked.Add(new BakedBone { Value = bone });
 
+            var bakedClips = new List<BlobAssetReference<Clip>>(clipAssets.Length);
+            for (var i = 0; i < clipAssets.Length; i++)
+                bakedClips.Add(clipAssets[i].Value);
+            RigBuilder.MotionEnvelope(ref rig.Value, bakedClips, out var minDelta, out var maxDelta);
             var skinEntries = new List<BakedSkin>();
             for (var i = 0; i < skins.Count; i++)
             {
-                var skinId = RigBuilder.SkinId(meshes[i], rigId, RigBuilder.MeshFromRig(root, skins[i].transform), skins[i].Bones, root);
+                var meshFromRig = RigBuilder.MeshFromRig(root, skins[i].transform);
+                var skinId = RigBuilder.SkinId(meshes[i], rigId, meshFromRig, skins[i].Bones, root);
                 if (!TryGetBlobAssetReference(skinId, out BlobAssetReference<SkinBlob> skin))
                 {
                     skin = RigBuilder.BuildSkin(root, skeleton, skins[i], meshes[i], skinId);
@@ -225,7 +237,7 @@ namespace SA.Editor
                 {
                     Renderer = GetEntity(skins[i], TransformUsageFlags.Dynamic),
                     Skin = skin,
-                    Bounds = new AABB { Center = skins[i].LocalBounds.center, Extents = skins[i].LocalBounds.extents }
+                    Bounds = RigBuilder.ExpandedBounds(skins[i].LocalBounds, meshFromRig, minDelta, maxDelta)
                 });
             }
             var bakedSkins = AddBuffer<BakedSkin>(entity);
@@ -241,7 +253,7 @@ namespace SA.Editor
         protected override void OnUpdate()
         {
             var commands = new EntityCommandBuffer(Allocator.Temp);
-            foreach (var (bones, entity) in SystemAPI.Query<DynamicBuffer<BakedBone>>().WithEntityAccess().WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
+            foreach (var (bones, bakedSkins, entity) in SystemAPI.Query<DynamicBuffer<BakedBone>, DynamicBuffer<BakedSkin>>().WithEntityAccess().WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
             {
                 var cpu = EntityManager.HasComponent<CpuEngine>(entity);
                 foreach (var bone in bones)
@@ -249,8 +261,18 @@ namespace SA.Editor
                     if (!EntityManager.Exists(bone.Value))
                         continue;
                     if (cpu)
+                    {
                         commands.AddComponent<PoseDriven>(bone.Value);
-                    else
+                        continue;
+                    }
+                    var isSkinRenderer = false;
+                    for (var i = 0; i < bakedSkins.Length; i++)
+                        if (bakedSkins[i].Renderer == bone.Value)
+                        {
+                            isSkinRenderer = true;
+                            break;
+                        }
+                    if (!isSkinRenderer)
                         commands.AddComponent<BakingOnlyEntity>(bone.Value);
                 }
             }

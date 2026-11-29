@@ -95,6 +95,15 @@ namespace SA.Tests
             Near(actual[2].xyz, new float3(1, 0, 0));
         }
 
+        [Test]
+        public void SkinnedLitShaderExistsAndCompilesCleanly()
+        {
+            var shader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.sa.unity/Runtime/Shaders/Skinned Lit.shader");
+            Assert.IsNotNull(shader);
+            Assert.IsTrue(shader.isSupported);
+            Assert.IsFalse(UnityEditor.ShaderUtil.ShaderHasError(shader));
+        }
+
         static Affine AffineOf(float4x4 matrix) => new Affine(Motion(matrix.c0.xyz), Motion(matrix.c1.xyz), Motion(matrix.c2.xyz), Motion(matrix.c3.xyz));
         static Float3 Motion(float3 value) => new Float3(value.x, value.y, value.z);
         static float3 Unity(Float3 value) => new float3(value.X, value.Y, value.Z);

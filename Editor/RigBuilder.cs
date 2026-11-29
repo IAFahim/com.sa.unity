@@ -10,7 +10,7 @@ using Hash128 = Unity.Entities.Hash128;
 
 namespace SA.Editor
 {
-    internal static class RigBuilder
+    public static class RigBuilder
     {
         public static uint Hash(string name)
         {
@@ -19,8 +19,18 @@ namespace SA.Editor
             return Names.Hash(text);
         }
 
-        public static int FrameCount(AnimationClip clip, float sampleRate) =>
-            math.max(2, (int)math.ceil(clip.length * sampleRate) + 1);
+        public static float ResolveSampleRate(AnimationClip clip, float sampleRate) =>
+            sampleRate > 0f && float.IsFinite(sampleRate)
+                ? sampleRate
+                : (clip != null && clip.frameRate > 0f && clip.frameRate <= 240f && float.IsFinite(clip.frameRate) ? clip.frameRate : 30f);
+
+        public static int FrameCount(AnimationClip clip, float sampleRate)
+        {
+            sampleRate = ResolveSampleRate(clip, sampleRate);
+            var intervals = clip.length * (double)sampleRate;
+            var tolerance = Math.Min(0.05, Math.Max(1e-2, intervals * 1e-5));
+            return math.max(2, (int)Math.Ceiling(intervals - tolerance) + 1);
+        }
 
         public static BonePose Local(Transform t) => new BonePose { Position = t.localPosition, Rotation = t.localRotation, Scale = t.localScale };
 
@@ -38,6 +48,20 @@ namespace SA.Editor
                 foreach (var bone in skin.Bones)
                     if (bone != null)
                         required.Add(bone);
+            if (clips != null)
+                foreach (var clip in clips)
+                {
+                    if (clip == null)
+                        continue;
+                    foreach (var binding in AnimationUtility.GetCurveBindings(clip))
+                    {
+                        if (binding.type != typeof(Transform) || string.IsNullOrEmpty(binding.path))
+                            continue;
+                        var animated = root.Find(binding.path);
+                        if (animated != null && animated != root && animated.IsChildOf(root))
+                            required.Add(animated);
+                    }
+                }
             if (extraBones != null)
                 foreach (var bone in extraBones)
                     if (bone != null)
@@ -134,10 +158,13 @@ namespace SA.Editor
 
         public static unsafe Hash128 ClipKey(Transform root, AnimationClip clip, float sampleRate, Hash128 rigId, bool inPlace = false, Transform motionBone = null)
         {
+            sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
             Feed(ref hasher, "SA.Clip.4");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
+            var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
+            hasher.Update(&frames, sizeof(int));
             hasher.Update(&inPlace, sizeof(bool));
             if (inPlace)
                 Feed(ref hasher, motionBone != null ? AnimationUtility.CalculateTransformPath(motionBone, root) : "auto");
@@ -251,6 +278,7 @@ namespace SA.Editor
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null)
         {
+            sampleRate = ResolveSampleRate(clip, sampleRate);
             using var builder = new BlobBuilder(Allocator.Temp);
             ref var target = ref builder.ConstructRoot<Clip>();
             target.Id = id;
@@ -264,6 +292,7 @@ namespace SA.Editor
             var reference = builder.Allocate(ref target.Reference, boneCount);
             var copy = UnityEngine.Object.Instantiate(root.gameObject);
             copy.hideFlags = HideFlags.HideAndDontSave;
+            copy.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
             try
             {
                 var all = copy.GetComponentsInChildren<Transform>(true);
@@ -281,6 +310,8 @@ namespace SA.Editor
                 var moves = false;
                 var up = copy.transform.up;
                 var restHeight = Vector3.Dot(sampleTarget.transform.position, up);
+                var restCopyWorldToLocal = copy.transform.worldToLocalMatrix;
+                var restCopyRotationInv = math.inverse((quaternion)copy.transform.rotation);
                 var top = new bool[boneCount];
                 for (var b = 0; b < boneCount; b++)
                     top[b] = mapped[b] != null && mapped[b].parent != null && skeleton.IndexOf(skeleton[b].parent) < 0;
@@ -293,7 +324,18 @@ namespace SA.Editor
                     {
                         var pose = mapped[b] != null ? Local(mapped[b]) : Local(skeleton[b]);
                         if (top[b])
-                            pose.Position += (float3)mapped[b].parent.InverseTransformVector(up * lift);
+                        {
+                            if (!inPlace)
+                            {
+                                var parentDelta = (float4x4)(restCopyWorldToLocal * mapped[b].parent.localToWorldMatrix);
+                                pose.Position = math.transform(parentDelta, pose.Position);
+                                pose.Rotation = math.normalize(math.mul(math.mul(restCopyRotationInv, (quaternion)mapped[b].parent.rotation), pose.Rotation));
+                            }
+                            else
+                            {
+                                pose.Position += (float3)mapped[b].parent.InverseTransformVector(up * lift);
+                            }
+                        }
                         moves |= ClipCompatibility.Differs(pose, resting[b]);
                         if (f > 0 && math.dot(pose.Rotation.value, samples[(f - 1) * boneCount + b].Rotation.value) < 0f)
                             pose.Rotation = new quaternion(-pose.Rotation.value);
@@ -478,10 +520,19 @@ namespace SA.Editor
                 errors.Add($"skin '{name}' has no mesh in its MeshFilter.");
                 return;
             }
-            if (mesh.GetBonesPerVertex().Length == 0)
-                errors.Add($"mesh '{mesh.name}' on '{name}' has no bone weights.");
-            if (skin.Bones.Length != mesh.bindposes.Length)
-                errors.Add($"skin '{name}' has {skin.Bones.Length} bones but mesh '{mesh.name}' has {mesh.bindposes.Length} bindposes. Re-run Tools/SA/Convert Skinned Mesh Renderers.");
+            var rigid = skin.Bones.Length == 1 && mesh.bindposes.Length == 0 && mesh.GetBonesPerVertex().Length == 0;
+            if (rigid)
+            {
+                if (mesh.vertexCount == 0)
+                    errors.Add($"mesh '{mesh.name}' on '{name}' has no vertices.");
+            }
+            else
+            {
+                if (mesh.GetBonesPerVertex().Length == 0)
+                    errors.Add($"mesh '{mesh.name}' on '{name}' has no bone weights.");
+                if (skin.Bones.Length != mesh.bindposes.Length)
+                    errors.Add($"skin '{name}' has {skin.Bones.Length} bones but mesh '{mesh.name}' has {mesh.bindposes.Length} bindposes. Re-run Tools/SA/Convert Skinned Mesh Renderers.");
+            }
             if (skin.Bones.Length > ushort.MaxValue)
                 errors.Add($"skin '{name}' has more than {ushort.MaxValue} bones.");
             foreach (var bone in skin.Bones)
@@ -523,20 +574,117 @@ namespace SA.Editor
             for (var i = 0; i < skin.Bones.Length; i++)
             {
                 bones[i] = index[skin.Bones[i]];
-                bindposes[i] = Affine(meshBindposes[i]);
+                bindposes[i] = meshBindposes.Length == 0 && skin.Bones.Length == 1
+                    ? Affine(skin.Bones[0].worldToLocalMatrix * skin.transform.localToWorldMatrix)
+                    : Affine(meshBindposes[i]);
             }
             var perVertex = mesh.GetBonesPerVertex();
-            var weights = mesh.GetAllBoneWeights();
-            var influences = builder.Allocate(ref blob.Influences, perVertex.Length);
-            var offset = 0;
-            for (var v = 0; v < perVertex.Length; v++)
+            if (perVertex.Length == 0 && mesh.vertexCount > 0)
             {
-                influences[v] = Pack(weights.AsReadOnlySpan().Slice(offset, perVertex[v]));
-                offset += perVertex[v];
+                var influences = builder.Allocate(ref blob.Influences, mesh.vertexCount);
+                for (var v = 0; v < mesh.vertexCount; v++)
+                    influences[v] = new uint4(0u, 0u, 65535u, 0u);
+            }
+            else
+            {
+                var weights = mesh.GetAllBoneWeights();
+                var influences = builder.Allocate(ref blob.Influences, perVertex.Length);
+                var offset = 0;
+                for (var v = 0; v < perVertex.Length; v++)
+                {
+                    influences[v] = Pack(weights.AsReadOnlySpan().Slice(offset, perVertex[v]));
+                    offset += perVertex[v];
+                }
             }
             var result = builder.CreateBlobAssetReference<SkinBlob>(Allocator.Persistent);
             builder.Dispose();
             return result;
+        }
+
+        public static void MotionEnvelope(ref RigBlob rig, List<BlobAssetReference<Clip>> clips, out float3 minDelta, out float3 maxDelta)
+        {
+            minDelta = float3.zero;
+            maxDelta = float3.zero;
+            var boneCount = rig.Bones.Length;
+            if (boneCount == 0 || clips == null || clips.Count == 0)
+                return;
+            var restPos = new float3[boneCount];
+            var restRot = new quaternion[boneCount];
+            var restScale = new float3[boneCount];
+            for (var b = 0; b < boneCount; b++)
+            {
+                var bone = rig.Bones[b];
+                var p = bone.Parent;
+                if (p < 0)
+                {
+                    restPos[b] = bone.Rest.Position;
+                    restRot[b] = bone.Rest.Rotation;
+                    restScale[b] = bone.Rest.Scale;
+                }
+                else
+                {
+                    restPos[b] = restPos[p] + math.rotate(restRot[p], bone.Rest.Position * restScale[p]);
+                    restRot[b] = math.mul(restRot[p], bone.Rest.Rotation);
+                    restScale[b] = restScale[p] * bone.Rest.Scale;
+                }
+            }
+            var pos = new float3[boneCount];
+            var rot = new quaternion[boneCount];
+            var scale = new float3[boneCount];
+            for (var c = 0; c < clips.Count; c++)
+            {
+                var clipRef = clips[c];
+                if (!clipRef.IsCreated)
+                    continue;
+                ref var clip = ref clipRef.Value;
+                var frames = clip.FrameCount;
+                if (frames <= 0 || clip.Samples.Length < frames * boneCount)
+                    continue;
+                for (var f = 0; f < frames; f++)
+                {
+                    var offset = f * boneCount;
+                    for (var b = 0; b < boneCount; b++)
+                    {
+                        var sample = clip.Samples[offset + b];
+                        var p = rig.Bones[b].Parent;
+                        if (p < 0)
+                        {
+                            pos[b] = sample.Position;
+                            rot[b] = sample.Rotation;
+                            scale[b] = sample.Scale;
+                        }
+                        else
+                        {
+                            pos[b] = pos[p] + math.rotate(rot[p], sample.Position * scale[p]);
+                            rot[b] = math.mul(rot[p], sample.Rotation);
+                            scale[b] = scale[p] * sample.Scale;
+                        }
+                        var delta = pos[b] - restPos[b];
+                        minDelta = math.min(minDelta, delta);
+                        maxDelta = math.max(maxDelta, delta);
+                    }
+                }
+            }
+        }
+
+        public static AABB ExpandedBounds(Bounds localBounds, float3x4 meshFromRig, float3 minDelta, float3 maxDelta)
+        {
+            var basis = new float3x3(meshFromRig.c0, meshFromRig.c1, meshFromRig.c2);
+            var minMesh = float3.zero;
+            var maxMesh = float3.zero;
+            for (var i = 0; i < 8; i++)
+            {
+                var corner = new float3(
+                    (i & 1) == 0 ? minDelta.x : maxDelta.x,
+                    (i & 2) == 0 ? minDelta.y : maxDelta.y,
+                    (i & 4) == 0 ? minDelta.z : maxDelta.z);
+                var mapped = math.mul(basis, corner);
+                minMesh = math.min(minMesh, mapped);
+                maxMesh = math.max(maxMesh, mapped);
+            }
+            var lo = (float3)localBounds.min + minMesh;
+            var hi = (float3)localBounds.max + maxMesh;
+            return new AABB { Center = (lo + hi) * 0.5f, Extents = (hi - lo) * 0.5f };
         }
     }
 }

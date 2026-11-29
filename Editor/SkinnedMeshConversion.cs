@@ -51,6 +51,8 @@ namespace SA.Editor
                 var mesh = smr.sharedMesh;
                 var materials = smr.sharedMaterials;
                 var bones = smr.bones;
+                if (bones == null || bones.Length == 0)
+                    bones = new[] { target.transform };
                 var bounds = MeshSpaceBounds(smr);
                 var shadows = smr.shadowCastingMode;
                 var receiveShadows = smr.receiveShadows;
@@ -75,6 +77,21 @@ namespace SA.Editor
                 skin.Bones = bones;
                 skin.LocalBounds = bounds;
                 EditorUtility.SetDirty(target);
+                converted++;
+            }
+            foreach (var mr in rig.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                if (mr.transform == rig.transform || mr.TryGetComponent<SkinAuthoring>(out _))
+                    continue;
+                if (!mr.TryGetComponent<MeshFilter>(out var filter) || filter.sharedMesh == null)
+                    continue;
+                var skin = Undo.AddComponent<SkinAuthoring>(mr.gameObject);
+                skin.Rig = rig;
+                skin.Bones = new[] { mr.transform };
+                var bounds = filter.sharedMesh.bounds;
+                bounds.Expand(Mathf.Max(2f, Vector3.Distance(mr.transform.position, rig.transform.position) * 2f));
+                skin.LocalBounds = bounds;
+                EditorUtility.SetDirty(mr.gameObject);
                 converted++;
             }
             return converted;
