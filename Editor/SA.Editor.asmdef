@@ -22,7 +22,8 @@
     "precompiledReferences": [
         "SA.Motion.dll",
         "SA.Animation.dll",
-        "SA.Animation.Content.dll"
+        "SA.Animation.Content.dll",
+        "Newtonsoft.Json.dll"
     ],
     "autoReferenced": true,
     "defineConstraints": [],

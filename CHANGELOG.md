@@ -12,6 +12,7 @@
 - Render bounds grow by every clip's bone motion envelope, so a far-travelling clip is not culled.
 - Converted materials copy the URP Lit inputs (workflow, metallic or specular maps, smoothness channel, normal, parallax, occlusion, emission, detail maps, cull, highlights, reflections, shadows) and refresh an existing SA material instead of keeping stale values.
 - A Humanoid model whose clips are all Generic no longer gets the Humanoid avatar.
+- A material on a URP Shader Graph keeps its graph. Setup writes a skinned copy of the graph to `Assets/SA/Shaders/<graph guid>/`: a Custom Function node calls `Skin_float` between the vertex inputs (or whatever the graph already fed its vertex blocks) and the Position, Normal and Tangent blocks, and the copy gains the `_SaSkin` property. The SA material copies every property of the original. Such a material used to become SA Skinned Lit and lose everything its graph computed: Low Poly Medieval Fantasy Heroes tints each hero from one RGB mask texture in its graph, and the heroes rendered the raw mask colors. A graph that does not target URP, or whose copy does not compile, still converts to Skinned Lit. The package now depends on `com.unity.nuget.newtonsoft-json` to edit the graph file.
 
 0.3.7
 -----

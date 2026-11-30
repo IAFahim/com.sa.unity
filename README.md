@@ -17,7 +17,7 @@ Setup
 
 Open **Resolved animations** to rename a clip or toggle **In place** for it. Packs may contain clips with the same name: later entries get a source-qualified name; changing that name does not duplicate their sampled data. Imported source clips are preserved. Humanoid animation packs use the character's Humanoid Avatar; generic clips require a compatible hierarchy.
 
-Bone overrides, masks, sample rate and engine selection live under **Advanced**. The setup action preserves textures/colors and all material slots using the bundled URP skinning shader. Custom shader graphs can still use `Skin_float` from `Runtime/Shaders/Skinning.hlsl` and the `_SaSkin` per-instance property.
+Bone overrides, masks, sample rate and engine selection live under **Advanced**. The setup action keeps textures, colors and every material slot. A material on a URP Shader Graph keeps its graph: setup writes a skinned copy to `Assets/SA/Shaders/<graph guid>/` that passes the graph's vertex position, normal and tangent through `Skin_float` from `Runtime/Shaders/Skinning.hlsl` and adds the `_SaSkin` per-instance property, leaving every other node as it was. Other materials use the bundled URP skinning shader.
 
 Why the conversion: a `SkinnedMeshRenderer` is always baked by someone else's deformation pipeline. A `MeshRenderer` goes through the standard Entities Graphics baker and SA owns the skinning.
 

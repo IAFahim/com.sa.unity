@@ -3,7 +3,7 @@ Decisions
 
 - Skinned meshes are converted to MeshRenderer plus SkinAuthoring so no external deformation baker touches them.
 - Gate G2 (strip GPU bone entities): adding `BakingOnlyEntity` from a baking system works. A GPU Kyle bakes to a rig entity and a renderer entity only.
-- Gate G1 (shader route): the hand-written URP shader with a DOTS-instanced `_SaSkin` property works. No ShaderGraph asset ships; the README describes the Custom Function route.
+- Gate G1 (shader route): the hand-written URP shader with a DOTS-instanced `_SaSkin` property works. No ShaderGraph asset ships. Setup skins a URP Shader Graph by writing a copy with a Custom Function node that calls `Skin_float` between the graph's vertex inputs and its Position, Normal and Tangent blocks.
 - Gate G3 (sampling in a baker): clips are sampled with `SampleAnimation` on a hidden copy of the rig, restored per clip.
 - Conversion keeps the original Animator on a humanoid rig. SA bakes onto the rig's own skeleton.
 - Clip root motion is not extracted. A clip that moves its Root bone moves the character's bone, as the Run clip in the demo does.

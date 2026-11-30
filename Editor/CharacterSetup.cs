@@ -128,7 +128,8 @@ namespace SA.Editor
         {
             if (source == null || source.HasProperty("_SaSkin"))
                 return source;
-            var shader = AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.sa.unity/Runtime/Shaders/Skinned Lit.shader");
+            var graph = ShaderGraphSkinning.SkinnedShader(source.shader);
+            var shader = graph != null ? graph : AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.sa.unity/Runtime/Shaders/Skinned Lit.shader");
             if (shader == null)
                 return source;
             EnsureFolder("Assets/SA/Materials");
@@ -145,7 +146,13 @@ namespace SA.Editor
                 material.name = source.name + " SA";
                 material.enableInstancing = true;
             }
-            CopyLitProperties(source, material);
+            if (graph != null)
+            {
+                material.CopyPropertiesFromMaterial(source);
+                material.enableInstancing = true;
+            }
+            else
+                CopyLitProperties(source, material);
             if (created)
                 AssetDatabase.CreateAsset(material, path);
             else
