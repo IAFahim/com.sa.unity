@@ -13,8 +13,7 @@ namespace SA.Editor
     internal static class RigBuilder
     {
         const float TangentStep = 5e-4f;
-        const float StepJump = 0.25f;
-        const float StepFloor = 1e-5f;
+        const float JumpFloor = 1e-4f;
 
         public static uint Hash(string name)
         {
@@ -164,7 +163,7 @@ namespace SA.Editor
         {
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
-            Feed(ref hasher, "SA.Clip.5");
+            Feed(ref hasher, "SA.Clip.6");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -295,6 +294,8 @@ namespace SA.Editor
             var poses = new BonePose[frames * boneCount];
             var before = new BonePose[frames * boneCount];
             var after = new BonePose[frames * boneCount];
+            var beforeHalf = new BonePose[frames * boneCount];
+            var afterHalf = new BonePose[frames * boneCount];
             var referencePose = new BonePose[boneCount];
             var frameSeconds = clip.length / (frames - 1);
             var step = math.min(TangentStep, frameSeconds * 0.25f);
@@ -363,9 +364,15 @@ namespace SA.Editor
                     if (step <= 0f)
                         continue;
                     if (f > 0)
+                    {
                         Capture(time - step, before, start);
+                        Capture(time - step * 0.5f, beforeHalf, start);
+                    }
                     if (f < frames - 1)
+                    {
                         Capture(time + step, after, start);
+                        Capture(time + step * 0.5f, afterHalf, start);
+                    }
                 }
                 if (!moves && notes != null)
                     notes.Add(ClipCompatibility.NoMovement);
@@ -382,9 +389,15 @@ namespace SA.Editor
                         if (step <= 0f)
                             continue;
                         if (f > 0)
+                        {
                             RemoveTravel(before, f * boneCount, motion, parents, origin);
+                            RemoveTravel(beforeHalf, f * boneCount, motion, parents, origin);
+                        }
                         if (f < frames - 1)
+                        {
                             RemoveTravel(after, f * boneCount, motion, parents, origin);
+                            RemoveTravel(afterHalf, f * boneCount, motion, parents, origin);
+                        }
                     }
                 }
                 var settings = AnimationUtility.GetAnimationClipSettings(clip);
@@ -425,38 +438,36 @@ namespace SA.Editor
             var tangents = builder.Allocate(ref target.Tangents, poses.Length);
             var perFrame = step > 0f ? frameSeconds / step : 0f;
             for (var i = 0; i + boneCount < poses.Length; i++)
-                tangents[i] = Tangent(poses[i], poses[i + boneCount], after[i], before[i + boneCount], perFrame);
+                tangents[i] = Tangent(poses[i], poses[i + boneCount], afterHalf[i], after[i], beforeHalf[i + boneCount], before[i + boneCount], perFrame);
             var reference = builder.Allocate(ref target.Reference, boneCount);
             for (var b = 0; b < boneCount; b++)
                 reference[b] = referencePose[b];
             return builder.CreateBlobAssetReference<Clip>(Allocator.Persistent);
         }
 
-        public static BoneTangent Tangent(in BonePose a, in BonePose b, in BonePose afterA, in BonePose beforeB, float perFrame)
+        public static BoneTangent Tangent(in BonePose a, in BonePose b, in BonePose afterHalfA, in BonePose afterA, in BonePose beforeHalfB, in BonePose beforeB, float perFrame)
         {
             var secant = BoneTangent.Secant(a, b);
             if (perFrame <= 0f)
                 return secant;
-            var rotationOut = PoseAlgebra.Align(afterA.Rotation, a.Rotation).value - a.Rotation.value;
-            var rotationIn = b.Rotation.value - PoseAlgebra.Align(beforeB.Rotation, b.Rotation).value;
             var secantOut = PoseAlgebra.Align(b.Rotation, a.Rotation).value - a.Rotation.value;
             var secantIn = b.Rotation.value - PoseAlgebra.Align(a.Rotation, b.Rotation).value;
             return new BoneTangent
             {
-                PositionOut = new half3(Slope(afterA.Position - a.Position, b.Position - a.Position, perFrame)),
-                RotationOut = new half4(Slope(rotationOut, secantOut, perFrame)),
-                ScaleOut = new half3(Slope(afterA.Scale - a.Scale, b.Scale - a.Scale, perFrame)),
-                PositionIn = new half3(Slope(b.Position - beforeB.Position, b.Position - a.Position, perFrame)),
-                RotationIn = new half4(Slope(rotationIn, secantIn, perFrame)),
-                ScaleIn = new half3(Slope(b.Scale - beforeB.Scale, b.Scale - a.Scale, perFrame))
+                PositionOut = new half3(Slope(afterHalfA.Position - a.Position, afterA.Position - a.Position, b.Position - a.Position, perFrame)),
+                RotationOut = new half4(Slope(PoseAlgebra.Align(afterHalfA.Rotation, a.Rotation).value - a.Rotation.value, PoseAlgebra.Align(afterA.Rotation, a.Rotation).value - a.Rotation.value, secantOut, perFrame)),
+                ScaleOut = new half3(Slope(afterHalfA.Scale - a.Scale, afterA.Scale - a.Scale, b.Scale - a.Scale, perFrame)),
+                PositionIn = new half3(Slope(b.Position - beforeHalfB.Position, b.Position - beforeB.Position, b.Position - a.Position, perFrame)),
+                RotationIn = new half4(Slope(b.Rotation.value - PoseAlgebra.Align(beforeHalfB.Rotation, b.Rotation).value, b.Rotation.value - PoseAlgebra.Align(beforeB.Rotation, b.Rotation).value, secantIn, perFrame)),
+                ScaleIn = new half3(Slope(b.Scale - beforeHalfB.Scale, b.Scale - beforeB.Scale, b.Scale - a.Scale, perFrame))
             };
         }
 
-        static float3 Slope(float3 change, float3 secant, float perFrame) =>
-            math.length(change) > StepJump * math.length(secant) + StepFloor ? secant : change * perFrame;
+        static float3 Slope(float3 half, float3 full, float3 secant, float perFrame) =>
+            math.length(2f * half - full) > JumpFloor ? secant : (4f * half - full) * perFrame;
 
-        static float4 Slope(float4 change, float4 secant, float perFrame) =>
-            math.length(change) > StepJump * math.length(secant) + StepFloor ? secant : change * perFrame;
+        static float4 Slope(float4 half, float4 full, float4 secant, float perFrame) =>
+            math.length(2f * half - full) > JumpFloor ? secant : (4f * half - full) * perFrame;
 
         static int MotionIndex(Transform root, List<Transform> skeleton, Transform requested)
         {

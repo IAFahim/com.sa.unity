@@ -101,6 +101,7 @@ namespace SA.Tests
             created.Add(clip);
             clip.SetCurve("Hips", typeof(Transform), "m_LocalPosition.x", new AnimationCurve(new Keyframe(0f, 0f, 0f, 6f), new Keyframe(0.5f, 1f, 0f, 0f), new Keyframe(1f, -0.5f, -3f, 0f)));
             clip.SetCurve("Hips/Arm", typeof(Transform), "localEulerAnglesRaw.z", new AnimationCurve(new Keyframe(0f, 0f, 0f, 400f), new Keyframe(1f, 120f, 0f, 0f)));
+            clip.SetCurve("Hips", typeof(Transform), "m_LocalPosition.z", new AnimationCurve(new Keyframe(0f, 0f, 0f, 3f), new Keyframe(1f / 24f, 0f, -3f, 0f), new Keyframe(1f, 0f)));
             var errors = new List<string>();
             var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new SkinAuthoring[0], errors);
             var rigId = RigBuilder.RigId(root, skeleton);
@@ -109,6 +110,9 @@ namespace SA.Tests
             {
                 ref var baked = ref sampled.Value;
                 Assert.AreEqual(25, baked.FrameCount);
+                var hipsIndex = skeleton.IndexOf(hips);
+                Assert.AreEqual(baked.Samples[hipsIndex].Position.z, baked.Samples[skeleton.Count + hipsIndex].Position.z, 1e-5f);
+                Assert.Greater(Sampling.At(ref baked, skeleton.Count, hipsIndex, 0.5f).Position.z, 0.025f);
                 Assert.AreEqual(baked.Samples.Length, baked.Tangents.Length);
                 var hermite = float2.zero;
                 var linear = float2.zero;
