@@ -142,6 +142,37 @@ namespace SA.Tests
         }
 
         [Test]
+        public void NativeRateBakesRaiseTheRateWhereEulerCurvesOutrunTheCubic()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var hips = Node("Hips", root, Vector3.up, Quaternion.identity);
+            var jaw = Node("Jaw", hips, new Vector3(0f, 0.2f, 0.1f), Quaternion.identity);
+            var clip = new AnimationClip { name = "Snap", frameRate = 10f };
+            created.Add(clip);
+            clip.SetCurve("Hips/Jaw", typeof(Transform), "localEulerAnglesRaw.x", new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(0.1f, 95f), new Keyframe(0.2f, -10f), new Keyframe(0.3f, 80f)));
+            clip.SetCurve("Hips/Jaw", typeof(Transform), "localEulerAnglesRaw.y", new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(0.1f, -85f), new Keyframe(0.2f, 60f), new Keyframe(0.3f, 0f)));
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new SkinAuthoring[0], errors);
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var bone = skeleton.IndexOf(jaw);
+            using var fixedRate = RigBuilder.BuildClip(root, skeleton, clip, 10f, rigId, RigBuilder.ClipKey(root, clip, 10f, rigId));
+            using var adaptive = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, RigBuilder.ClipKey(root, clip, 0f, rigId));
+            Assert.AreEqual(4, fixedRate.Value.FrameCount);
+            Assert.AreEqual(13, adaptive.Value.FrameCount);
+            var fixedGap = 0f;
+            var adaptiveGap = 0f;
+            for (var time = 0.004f; time < 0.3f; time += 0.0071f)
+            {
+                clip.SampleAnimation(root.gameObject, time);
+                var unity = RigBuilder.Local(jaw);
+                fixedGap = math.max(fixedGap, Gap(Sampling.At(ref fixedRate.Value, skeleton.Count, bone, time / 0.3f * (fixedRate.Value.FrameCount - 1)), unity).y);
+                adaptiveGap = math.max(adaptiveGap, Gap(Sampling.At(ref adaptive.Value, skeleton.Count, bone, time / 0.3f * (adaptive.Value.FrameCount - 1)), unity).y);
+            }
+            Assert.Greater(fixedGap, 10f);
+            Assert.Less(adaptiveGap, fixedGap * 0.01f);
+        }
+
+        [Test]
         public void BakedClipsFollowUnityCurvesBetweenSamples()
         {
             var root = Node("Root", null, new Vector3(5, 0, 0), Quaternion.Euler(0, 90, 0));

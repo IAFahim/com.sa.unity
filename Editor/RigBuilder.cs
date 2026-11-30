@@ -15,6 +15,10 @@ namespace SA.Editor
         const float TangentStep = 5e-4f;
         const float JumpFloor = 1e-4f;
         const float KeyTolerance = 1e-5f;
+        const float PlayedTolerance = 0.02f;
+        const int MaxRateFactor = 4;
+        const float MiddleRotationTolerance = 0.05f;
+        const float MiddlePositionTolerance = 5e-4f;
 
         public static uint Hash(string name)
         {
@@ -164,7 +168,7 @@ namespace SA.Editor
         {
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
-            Feed(ref hasher, "SA.Clip.7");
+            Feed(ref hasher, "SA.Clip.8");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -282,6 +286,26 @@ namespace SA.Editor
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null)
         {
+            var adaptive = !(sampleRate > 0f && float.IsFinite(sampleRate));
+            var rate = ResolveSampleRate(clip, sampleRate);
+            for (var factor = 1; ; factor *= 2)
+            {
+                var attemptNotes = notes != null ? new List<string>() : null;
+                var measure = adaptive && factor < MaxRateFactor;
+                var baked = BuildClipAt(root, skeleton, clip, rate * factor, rigId, id, inPlace, motionBone, attemptNotes, measure, out var gap);
+                if (!measure || gap <= 1f)
+                {
+                    if (attemptNotes != null)
+                        notes.AddRange(attemptNotes);
+                    return baked;
+                }
+                baked.Dispose();
+            }
+        }
+
+        static BlobAssetReference<Clip> BuildClipAt(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace, Transform motionBone, List<string> notes, bool measure, out float gap)
+        {
+            gap = 0f;
             sampleRate = ResolveSampleRate(clip, sampleRate);
             using var builder = new BlobBuilder(Allocator.Temp);
             ref var target = ref builder.ConstructRoot<Clip>();
@@ -295,6 +319,7 @@ namespace SA.Editor
             var poses = new BonePose[frames * boneCount];
             var curveOut = new float4?[poses.Length];
             var curveIn = new float4?[poses.Length];
+            var middle = measure ? new BonePose[frames * boneCount] : null;
             var before = new BonePose[frames * boneCount];
             var after = new BonePose[frames * boneCount];
             var beforeHalf = new BonePose[frames * boneCount];
@@ -386,6 +411,8 @@ namespace SA.Editor
                     {
                         Capture(time + step, after, start);
                         Capture(time + step * 0.5f, afterHalf, start);
+                        if (middle != null)
+                            Capture(time + frameSeconds * 0.5f, middle, start);
                     }
                 }
                 if (!moves && notes != null)
@@ -411,6 +438,8 @@ namespace SA.Editor
                         {
                             RemoveTravel(after, f * boneCount, motion, parents, origin);
                             RemoveTravel(afterHalf, f * boneCount, motion, parents, origin);
+                            if (middle != null)
+                                RemoveTravel(middle, f * boneCount, motion, parents, origin);
                         }
                     }
                 }
@@ -454,14 +483,24 @@ namespace SA.Editor
             for (var i = 0; i + boneCount < poses.Length; i++)
             {
                 tangents[i] = Tangent(poses[i], poses[i + boneCount], afterHalf[i], after[i], beforeHalf[i + boneCount], before[i + boneCount], perFrame);
-                if (curveOut[i] is float4 slopeOut)
+                if (curveOut[i] is float4 slopeOut && RotationCurves.Played(slopeOut, poses[i].Rotation, afterHalf[i].Rotation, after[i].Rotation, 1f))
                     tangents[i].RotationOut = new half4(slopeOut * perFrame);
-                if (curveIn[i + boneCount] is float4 slopeIn)
+                if (curveIn[i + boneCount] is float4 slopeIn && RotationCurves.Played(slopeIn, poses[i + boneCount].Rotation, beforeHalf[i + boneCount].Rotation, before[i + boneCount].Rotation, -1f))
                     tangents[i].RotationIn = new half4(slopeIn * perFrame);
             }
             var reference = builder.Allocate(ref target.Reference, boneCount);
             for (var b = 0; b < boneCount; b++)
                 reference[b] = referencePose[b];
+            if (middle != null && step > 0f)
+                for (var i = 0; i + boneCount < poses.Length; i++)
+                {
+                    if (Cut(poses[i], poses[i + boneCount], afterHalf[i], after[i], beforeHalf[i + boneCount], before[i + boneCount]))
+                        continue;
+                    var played = PoseAlgebra.Hermite(poses[i], poses[i + boneCount], tangents[i], 0.5f);
+                    var relative = math.mul(math.conjugate(played.Rotation), middle[i].Rotation).value;
+                    var degrees = math.degrees(2f * math.atan2(math.length(relative.xyz), math.abs(relative.w)));
+                    gap = math.max(gap, math.max(degrees / MiddleRotationTolerance, math.distance(played.Position, middle[i].Position) / MiddlePositionTolerance));
+                }
             return builder.CreateBlobAssetReference<Clip>(Allocator.Persistent);
         }
 
@@ -481,6 +520,18 @@ namespace SA.Editor
                 RotationIn = new half4(Slope(b.Rotation.value - PoseAlgebra.Align(beforeHalfB.Rotation, b.Rotation).value, b.Rotation.value - PoseAlgebra.Align(beforeB.Rotation, b.Rotation).value, secantIn, perFrame)),
                 ScaleIn = new half3(Slope(b.Scale - beforeHalfB.Scale, b.Scale - beforeB.Scale, b.Scale - a.Scale, perFrame))
             };
+        }
+
+        static bool Cut(in BonePose a, in BonePose b, in BonePose afterHalfA, in BonePose afterA, in BonePose beforeHalfB, in BonePose beforeB)
+        {
+            var rotationOut = PoseAlgebra.Align(afterA.Rotation, a.Rotation).value - a.Rotation.value;
+            var rotationIn = b.Rotation.value - PoseAlgebra.Align(beforeB.Rotation, b.Rotation).value;
+            return Jump(2f * (afterHalfA.Position - a.Position) - (afterA.Position - a.Position), afterA.Position - a.Position)
+                || Jump(2f * (b.Position - beforeHalfB.Position) - (b.Position - beforeB.Position), b.Position - beforeB.Position)
+                || Jump(2f * (afterHalfA.Scale - a.Scale) - (afterA.Scale - a.Scale), afterA.Scale - a.Scale)
+                || Jump(2f * (b.Scale - beforeHalfB.Scale) - (b.Scale - beforeB.Scale), b.Scale - beforeB.Scale)
+                || Jump(2f * (PoseAlgebra.Align(afterHalfA.Rotation, a.Rotation).value - a.Rotation.value) - rotationOut, rotationOut)
+                || Jump(2f * (b.Rotation.value - PoseAlgebra.Align(beforeHalfB.Rotation, b.Rotation).value) - rotationIn, rotationIn);
         }
 
         static bool Jump(float3 residual, float3 full) => math.length(residual) > math.max(JumpFloor, 0.75f * math.length(full));
@@ -545,6 +596,14 @@ namespace SA.Editor
                     return null;
                 var slope = (4f * (Raw(time + step * 0.5f) - origin) - (Raw(time + step) - origin)) * math.sign(step);
                 return slope * (math.dot(origin, at) < 0f ? -1f : 1f) / length;
+            }
+
+            public static bool Played(float4 slope, quaternion at, quaternion half, quaternion full, float direction)
+            {
+                var origin = at.value;
+                var sampled = direction * (4f * (PoseAlgebra.Align(half, at).value - origin) - (PoseAlgebra.Align(full, at).value - origin));
+                var along = slope - math.dot(slope, origin) * origin;
+                return math.length(along - sampled) <= PlayedTolerance * math.length(sampled) + 1e-6f;
             }
 
             float4 Raw(float time) => new float4(curves[0].Evaluate(time), curves[1].Evaluate(time), curves[2].Evaluate(time), curves[3].Evaluate(time));
