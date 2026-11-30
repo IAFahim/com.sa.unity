@@ -12,6 +12,10 @@ namespace SA.Editor
 {
     internal static class RigBuilder
     {
+        const float TangentStep = 5e-4f;
+        const float StepJump = 0.25f;
+        const float StepFloor = 1e-5f;
+
         public static uint Hash(string name)
         {
             var text = new FixedString64Bytes();
@@ -160,7 +164,7 @@ namespace SA.Editor
         {
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
-            Feed(ref hasher, "SA.Clip.4");
+            Feed(ref hasher, "SA.Clip.5");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -288,8 +292,12 @@ namespace SA.Editor
             target.FrameCount = FrameCount(clip, sampleRate);
             var frames = target.FrameCount;
             var boneCount = skeleton.Count;
-            var samples = builder.Allocate(ref target.Samples, frames * boneCount);
-            var reference = builder.Allocate(ref target.Reference, boneCount);
+            var poses = new BonePose[frames * boneCount];
+            var before = new BonePose[frames * boneCount];
+            var after = new BonePose[frames * boneCount];
+            var referencePose = new BonePose[boneCount];
+            var frameSeconds = clip.length / (frames - 1);
+            var step = math.min(TangentStep, frameSeconds * 0.25f);
             var copy = UnityEngine.Object.Instantiate(root.gameObject);
             copy.hideFlags = HideFlags.HideAndDontSave;
             copy.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
@@ -315,10 +323,11 @@ namespace SA.Editor
                 var top = new bool[boneCount];
                 for (var b = 0; b < boneCount; b++)
                     top[b] = mapped[b] != null && mapped[b].parent != null && skeleton.IndexOf(skeleton[b].parent) < 0;
-                for (var f = 0; f < frames; f++)
+
+                void Capture(float time, BonePose[] output, int start)
                 {
                     Restore(all, rest);
-                    clip.SampleAnimation(sampleTarget, clip.length * f / (frames - 1));
+                    clip.SampleAnimation(sampleTarget, time);
                     var lift = Vector3.Dot(sampleTarget.transform.position, up) - restHeight;
                     for (var b = 0; b < boneCount; b++)
                     {
@@ -336,30 +345,58 @@ namespace SA.Editor
                                 pose.Position += (float3)mapped[b].parent.InverseTransformVector(up * lift);
                             }
                         }
-                        moves |= ClipCompatibility.Differs(pose, resting[b]);
-                        if (f > 0 && math.dot(pose.Rotation.value, samples[(f - 1) * boneCount + b].Rotation.value) < 0f)
-                            pose.Rotation = new quaternion(-pose.Rotation.value);
-                        samples[f * boneCount + b] = pose;
+                        output[start + b] = pose;
                     }
+                }
+
+                for (var f = 0; f < frames; f++)
+                {
+                    var time = clip.length * f / (frames - 1);
+                    var start = f * boneCount;
+                    Capture(time, poses, start);
+                    for (var b = 0; b < boneCount; b++)
+                    {
+                        moves |= ClipCompatibility.Differs(poses[start + b], resting[b]);
+                        if (f > 0 && math.dot(poses[start + b].Rotation.value, poses[start - boneCount + b].Rotation.value) < 0f)
+                            poses[start + b].Rotation = new quaternion(-poses[start + b].Rotation.value);
+                    }
+                    if (step <= 0f)
+                        continue;
+                    if (f > 0)
+                        Capture(time - step, before, start);
+                    if (f < frames - 1)
+                        Capture(time + step, after, start);
                 }
                 if (!moves && notes != null)
                     notes.Add(ClipCompatibility.NoMovement);
                 var motion = MotionIndex(root, skeleton, motionBone);
+                var parents = new int[boneCount];
+                for (var b = 0; b < boneCount; b++)
+                    parents[b] = skeleton.IndexOf(skeleton[b].parent);
                 if (inPlace && motion >= 0)
-                    RemoveTravel(samples, skeleton, frames, motion);
+                {
+                    var origin = ModelPosition(poses, 0, motion, parents);
+                    for (var f = 0; f < frames; f++)
+                    {
+                        RemoveTravel(poses, f * boneCount, motion, parents, origin);
+                        if (step <= 0f)
+                            continue;
+                        if (f > 0)
+                            RemoveTravel(before, f * boneCount, motion, parents, origin);
+                        if (f < frames - 1)
+                            RemoveTravel(after, f * boneCount, motion, parents, origin);
+                    }
+                }
                 var settings = AnimationUtility.GetAnimationClipSettings(clip);
                 if (settings.hasAdditiveReferencePose && settings.additiveReferencePoseClip != null)
                 {
                     Restore(all, rest);
                     settings.additiveReferencePoseClip.SampleAnimation(sampleTarget, settings.additiveReferencePoseTime);
                     for (var b = 0; b < boneCount; b++)
-                        reference[b] = mapped[b] != null ? Local(mapped[b]) : Local(skeleton[b]);
+                        referencePose[b] = mapped[b] != null ? Local(mapped[b]) : Local(skeleton[b]);
                     if (inPlace && motion >= 0)
                     {
-                        var parents = new int[boneCount];
-                        for (var b = 0; b < boneCount; b++)
-                            parents[b] = skeleton.IndexOf(skeleton[b].parent);
-                        var current = ModelPosition(reference, 0, motion, parents);
+                        var current = ModelPosition(referencePose, 0, motion, parents);
                         Restore(all, rest);
                         settings.additiveReferencePoseClip.SampleAnimation(sampleTarget, 0f);
                         var start = float3.zero;
@@ -372,23 +409,54 @@ namespace SA.Editor
                         delta.y = 0f;
                         for (var b = 0; b < boneCount; b++)
                             if (parents[b] < 0)
-                            {
-                                var pose = reference[b];
-                                pose.Position -= delta;
-                                reference[b] = pose;
-                            }
+                                referencePose[b].Position -= delta;
                     }
                 }
                 else
-                    for (var b = 0; b < boneCount; b++)
-                        reference[b] = samples[b];
+                    Array.Copy(poses, referencePose, boneCount);
             }
             finally
             {
                 UnityEngine.Object.DestroyImmediate(copy);
             }
+            var samples = builder.Allocate(ref target.Samples, poses.Length);
+            for (var i = 0; i < poses.Length; i++)
+                samples[i] = poses[i];
+            var tangents = builder.Allocate(ref target.Tangents, poses.Length);
+            var perFrame = step > 0f ? frameSeconds / step : 0f;
+            for (var i = 0; i + boneCount < poses.Length; i++)
+                tangents[i] = Tangent(poses[i], poses[i + boneCount], after[i], before[i + boneCount], perFrame);
+            var reference = builder.Allocate(ref target.Reference, boneCount);
+            for (var b = 0; b < boneCount; b++)
+                reference[b] = referencePose[b];
             return builder.CreateBlobAssetReference<Clip>(Allocator.Persistent);
         }
+
+        public static BoneTangent Tangent(in BonePose a, in BonePose b, in BonePose afterA, in BonePose beforeB, float perFrame)
+        {
+            var secant = BoneTangent.Secant(a, b);
+            if (perFrame <= 0f)
+                return secant;
+            var rotationOut = PoseAlgebra.Align(afterA.Rotation, a.Rotation).value - a.Rotation.value;
+            var rotationIn = b.Rotation.value - PoseAlgebra.Align(beforeB.Rotation, b.Rotation).value;
+            var secantOut = PoseAlgebra.Align(b.Rotation, a.Rotation).value - a.Rotation.value;
+            var secantIn = b.Rotation.value - PoseAlgebra.Align(a.Rotation, b.Rotation).value;
+            return new BoneTangent
+            {
+                PositionOut = new half3(Slope(afterA.Position - a.Position, b.Position - a.Position, perFrame)),
+                RotationOut = new half4(Slope(rotationOut, secantOut, perFrame)),
+                ScaleOut = new half3(Slope(afterA.Scale - a.Scale, b.Scale - a.Scale, perFrame)),
+                PositionIn = new half3(Slope(b.Position - beforeB.Position, b.Position - a.Position, perFrame)),
+                RotationIn = new half4(Slope(rotationIn, secantIn, perFrame)),
+                ScaleIn = new half3(Slope(b.Scale - beforeB.Scale, b.Scale - a.Scale, perFrame))
+            };
+        }
+
+        static float3 Slope(float3 change, float3 secant, float perFrame) =>
+            math.length(change) > StepJump * math.length(secant) + StepFloor ? secant : change * perFrame;
+
+        static float4 Slope(float4 change, float4 secant, float perFrame) =>
+            math.length(change) > StepJump * math.length(secant) + StepFloor ? secant : change * perFrame;
 
         static int MotionIndex(Transform root, List<Transform> skeleton, Transform requested)
         {
@@ -408,33 +476,21 @@ namespace SA.Editor
             return skeleton.Count > 0 ? 0 : -1;
         }
 
-        static void RemoveTravel(BlobBuilderArray<BonePose> samples, List<Transform> skeleton, int frames, int motion)
+        static void RemoveTravel(BonePose[] poses, int start, int motion, int[] parents, float3 origin)
         {
-            var parents = new int[skeleton.Count];
+            var delta = ModelPosition(poses, start, motion, parents) - origin;
+            delta.y = 0f;
             for (var b = 0; b < parents.Length; b++)
-                parents[b] = skeleton.IndexOf(skeleton[b].parent);
-            var origin = ModelPosition(samples, 0, motion, parents);
-            for (var f = 0; f < frames; f++)
-            {
-                var start = f * skeleton.Count;
-                var delta = ModelPosition(samples, start, motion, parents) - origin;
-                delta.y = 0f;
-                for (var b = 0; b < parents.Length; b++)
-                    if (parents[b] < 0)
-                    {
-                        var pose = samples[start + b];
-                        pose.Position -= delta;
-                        samples[start + b] = pose;
-                    }
-            }
+                if (parents[b] < 0)
+                    poses[start + b].Position -= delta;
         }
 
-        static float3 ModelPosition(BlobBuilderArray<BonePose> samples, int start, int bone, int[] parents)
+        static float3 ModelPosition(BonePose[] poses, int start, int bone, int[] parents)
         {
             var position = float3.zero;
             for (var b = bone; b >= 0; b = parents[b])
             {
-                var pose = samples[start + b];
+                var pose = poses[start + b];
                 position = pose.Position + math.rotate(pose.Rotation, position * pose.Scale);
             }
             return position;

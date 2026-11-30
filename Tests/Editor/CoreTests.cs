@@ -103,6 +103,27 @@ namespace SA.Tests
         }
 
         [Test]
+        public void SamplingWithTangentsHitsFramesAndBendsBetweenThem()
+        {
+            var bent = TestRigs.Build(3, 1f, true);
+            try
+            {
+                ref var clip = ref bent.Clips[0].Value.Value;
+                Assert.Less(TestRigs.Distance(Sampling.At(ref clip, 2, 1, 1f), clip.Samples[3]), 1e-6f);
+                var middle = Sampling.At(ref clip, 2, 1, 0.5f);
+                var expected = PoseAlgebra.Hermite(clip.Samples[1], clip.Samples[3], clip.Tangents[1], 0.5f);
+                Assert.Less(TestRigs.Distance(middle, expected), 1e-6f);
+                Assert.Greater(math.distance(middle.Position, PoseAlgebra.Lerp(clip.Samples[1], clip.Samples[3], 0.5f).Position), 0.01f);
+                var line = BoneTangent.Secant(clip.Samples[1], clip.Samples[3]);
+                Assert.Less(TestRigs.Distance(PoseAlgebra.Hermite(clip.Samples[1], clip.Samples[3], line, 0.3f), PoseAlgebra.Lerp(clip.Samples[1], clip.Samples[3], 0.3f)), 1e-3f);
+            }
+            finally
+            {
+                bent.Dispose();
+            }
+        }
+
+        [Test]
         public void SamplingHitsFramesAndInterpolates()
         {
             ref var clip = ref rig.Clips[0].Value.Value;

@@ -17,6 +17,24 @@ namespace SA
             Scale = math.lerp(a.Scale, b.Scale, x)
         };
 
+        public static BonePose Hermite(in BonePose a, in BonePose b, in BoneTangent tangent, float x)
+        {
+            var x2 = x * x;
+            var x3 = x2 * x;
+            var h00 = 2f * x3 - 3f * x2 + 1f;
+            var h10 = x3 - 2f * x2 + x;
+            var h01 = 3f * x2 - 2f * x3;
+            var h11 = x3 - x2;
+            var side = math.dot(a.Rotation.value, b.Rotation.value) < 0f ? -1f : 1f;
+            var rotation = h00 * a.Rotation.value + h10 * new float4(tangent.RotationOut) + side * (h01 * b.Rotation.value + h11 * new float4(tangent.RotationIn));
+            return new BonePose
+            {
+                Position = h00 * a.Position + h10 * new float3(tangent.PositionOut) + h01 * b.Position + h11 * new float3(tangent.PositionIn),
+                Rotation = math.normalizesafe(new quaternion(rotation), quaternion.identity),
+                Scale = h00 * a.Scale + h10 * new float3(tangent.ScaleOut) + h01 * b.Scale + h11 * new float3(tangent.ScaleIn)
+            };
+        }
+
         public static BonePose Delta(in BonePose pose, in BonePose reference) => new BonePose
         {
             Position = pose.Position - reference.Position,

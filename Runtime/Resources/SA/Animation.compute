@@ -5,13 +5,14 @@
 
 struct GpuBone { int Parent; float3 RestPosition; float4 RestRotation; float3 RestScale; };
 struct GpuInstance { uint BoneBase; uint BoneCount; uint PoseBase; uint MotionBase; uint MotionCount; };
-struct GpuMotion { uint SampleBase; uint FrameCount; uint Layer; uint Mode; uint MaskBase; float Frame; float Weight; };
+struct GpuMotion { uint SampleBase; uint FrameCount; uint Layer; uint Mode; uint MaskBase; float Frame; float Weight; uint Smooth; };
 struct GpuSkin { uint SkinBoneBase; uint SkinBoneCount; Affine MeshFromRig; };
 struct GpuSkinBone { uint Bone; Affine Bindpose; };
 struct GpuSkinJob { uint Skin; uint PoseBase; uint OutputBase; };
 
 StructuredBuffer<GpuBone> _Bones;
 StructuredBuffer<BonePose> _Samples;
+StructuredBuffer<BoneTangent> _Tangents;
 StructuredBuffer<float> _Masks;
 StructuredBuffer<GpuInstance> _Instances;
 StructuredBuffer<GpuMotion> _Motions;
@@ -28,7 +29,13 @@ BonePose SampleMotion(GpuMotion motion, uint boneCount, uint bone)
     uint last = max(motion.FrameCount, 1u) - 1u;
     uint first = min((uint)floor(max(motion.Frame, 0.0)), last);
     uint next = min(first + 1u, last);
-    return LerpPose(_Samples[motion.SampleBase + first * boneCount + bone], _Samples[motion.SampleBase + next * boneCount + bone], saturate(motion.Frame - first));
+    uint segment = motion.SampleBase + first * boneCount + bone;
+    BonePose a = _Samples[segment];
+    BonePose b = _Samples[motion.SampleBase + next * boneCount + bone];
+    float x = saturate(motion.Frame - first);
+    if (next > first && motion.Smooth != 0u)
+        return HermitePose(a, b, _Tangents[segment], x);
+    return LerpPose(a, b, x);
 }
 
 bool NextLayer(GpuInstance instance, int after, out int layer)

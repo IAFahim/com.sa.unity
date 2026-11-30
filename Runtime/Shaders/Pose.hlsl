@@ -51,6 +51,41 @@ BonePose LerpPose(BonePose a, BonePose b, float x)
     return result;
 }
 
+struct BoneTangent
+{
+    uint4 A;
+    uint4 B;
+    uint2 C;
+};
+
+BonePose HermitePose(BonePose a, BonePose b, BoneTangent tangent, float x)
+{
+    float4 lowA = f16tof32(tangent.A);
+    float4 highA = f16tof32(tangent.A >> 16);
+    float4 lowB = f16tof32(tangent.B);
+    float4 highB = f16tof32(tangent.B >> 16);
+    float2 lowC = f16tof32(tangent.C);
+    float2 highC = f16tof32(tangent.C >> 16);
+    float3 positionOut = float3(lowA.x, highA.x, lowA.y);
+    float4 rotationOut = float4(highA.y, lowA.z, highA.z, lowA.w);
+    float3 scaleOut = float3(highA.w, lowB.x, highB.x);
+    float3 positionIn = float3(lowB.y, highB.y, lowB.z);
+    float4 rotationIn = float4(highB.z, lowB.w, highB.w, lowC.x);
+    float3 scaleIn = float3(highC.x, lowC.y, highC.y);
+    float x2 = x * x;
+    float x3 = x2 * x;
+    float h00 = 2.0 * x3 - 3.0 * x2 + 1.0;
+    float h10 = x3 - 2.0 * x2 + x;
+    float h01 = 3.0 * x2 - 2.0 * x3;
+    float h11 = x3 - x2;
+    float side = dot(a.Rotation, b.Rotation) < 0 ? -1.0 : 1.0;
+    BonePose result;
+    result.Position = h00 * a.Position + h10 * positionOut + h01 * b.Position + h11 * positionIn;
+    result.Rotation = NormalizeRotation(h00 * a.Rotation + h10 * rotationOut + side * (h01 * b.Rotation + h11 * rotationIn));
+    result.Scale = h00 * a.Scale + h10 * scaleOut + h01 * b.Scale + h11 * scaleIn;
+    return result;
+}
+
 BonePose DeltaPose(BonePose pose, BonePose reference)
 {
     BonePose result;

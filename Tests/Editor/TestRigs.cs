@@ -62,7 +62,7 @@ namespace SA.Tests
 
         public static BonePose Pose(float x, quaternion rotation) => new BonePose { Position = new float3(x, 1f, 0f), Rotation = rotation, Scale = 1f };
 
-        public static TestRig Build(int frames = 3, float duration = 1f)
+        public static TestRig Build(int frames = 3, float duration = 1f, bool tangents = false)
         {
             var builder = new BlobBuilder(Allocator.Temp);
             ref var rig = ref builder.ConstructRoot<RigBlob>();
@@ -76,7 +76,7 @@ namespace SA.Tests
             {
                 using var clipBuilder = new BlobBuilder(Allocator.Temp);
                 ref var clip = ref clipBuilder.ConstructRoot<Clip>();
-                clip.Id = new Hash128((uint)(10 + c), (uint)frames, math.asuint(duration), 1);
+                clip.Id = new Hash128((uint)(10 + c), (uint)frames, math.asuint(duration), tangents ? 2u : 1u);
                 clip.RigId = result.Value.Id;
                 clip.NameHash = (uint)(10 + c);
                 clip.Duration = duration * (c + 1);
@@ -87,6 +87,20 @@ namespace SA.Tests
                     var turn = math.mul(RestTilt, quaternion.RotateY(0.3f * f * (c + 1)));
                     samples[f * 2] = new BonePose { Position = new float3(0f, 0f, f), Rotation = quaternion.RotateX(0.1f * f), Scale = 1f };
                     samples[f * 2 + 1] = Pose(2f * f * (c + 1), turn);
+                }
+                if (tangents)
+                {
+                    var slopes = clipBuilder.Allocate(ref clip.Tangents, frames * 2);
+                    for (var i = 0; i + 2 < frames * 2; i++)
+                    {
+                        var slope = BoneTangent.Secant(samples[i], samples[i + 2]);
+                        slope.PositionOut = new half3(new float3(slope.PositionOut) * 1.6f + new float3(0.3f, -0.2f, 0.1f));
+                        slope.PositionIn = new half3(new float3(slope.PositionIn) * 0.4f);
+                        slope.RotationOut = new half4(new float4(slope.RotationOut) * 1.5f);
+                        slope.RotationIn = new half4(new float4(slope.RotationIn) * 0.5f);
+                        slope.ScaleOut = new half3(new float3(0.05f, 0f, -0.05f));
+                        slopes[i] = slope;
+                    }
                 }
                 var reference = clipBuilder.Allocate(ref clip.Reference, 2);
                 reference[0] = samples[0];

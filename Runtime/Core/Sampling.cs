@@ -25,7 +25,13 @@ namespace SA
             var last = math.max(0, clip.FrameCount - 1);
             var first = math.clamp((int)math.floor(frame), 0, last);
             var next = math.min(first + 1, last);
-            return PoseAlgebra.Lerp(clip.Samples[first * boneCount + bone], clip.Samples[next * boneCount + bone], math.saturate(frame - first));
+            var segment = first * boneCount + bone;
+            var x = math.saturate(frame - first);
+            ref var a = ref clip.Samples[segment];
+            ref var b = ref clip.Samples[next * boneCount + bone];
+            return next > first && clip.Tangents.Length == clip.Samples.Length
+                ? PoseAlgebra.Hermite(a, b, clip.Tangents[segment], x)
+                : PoseAlgebra.Lerp(a, b, x);
         }
     }
 }

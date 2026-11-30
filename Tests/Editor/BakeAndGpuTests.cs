@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using NUnit.Framework;
 using SA.Editor;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEditor;
@@ -91,6 +92,99 @@ namespace SA.Tests
         }
 
         [Test]
+        public void BakedClipsFollowUnityCurvesBetweenSamples()
+        {
+            var root = Node("Root", null, new Vector3(5, 0, 0), Quaternion.Euler(0, 90, 0));
+            var hips = Node("Hips", root, Vector3.up, Quaternion.Euler(10, 20, 30));
+            Node("Arm", hips, Vector3.right, Quaternion.Euler(0, 45, 0));
+            var clip = new AnimationClip { name = "Swing", frameRate = 24f };
+            created.Add(clip);
+            clip.SetCurve("Hips", typeof(Transform), "m_LocalPosition.x", new AnimationCurve(new Keyframe(0f, 0f, 0f, 6f), new Keyframe(0.5f, 1f, 0f, 0f), new Keyframe(1f, -0.5f, -3f, 0f)));
+            clip.SetCurve("Hips/Arm", typeof(Transform), "localEulerAnglesRaw.z", new AnimationCurve(new Keyframe(0f, 0f, 0f, 400f), new Keyframe(1f, 120f, 0f, 0f)));
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new SkinAuthoring[0], errors);
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var sampled = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, RigBuilder.ClipKey(root, clip, 0f, rigId));
+            try
+            {
+                ref var baked = ref sampled.Value;
+                Assert.AreEqual(25, baked.FrameCount);
+                Assert.AreEqual(baked.Samples.Length, baked.Tangents.Length);
+                var hermite = float2.zero;
+                var linear = float2.zero;
+                for (var frame = 0.1f; frame < 24f; frame += 0.37f)
+                {
+                    clip.SampleAnimation(root.gameObject, frame / 24f);
+                    var first = (int)frame;
+                    for (var b = 0; b < skeleton.Count; b++)
+                    {
+                        var unity = RigBuilder.Local(skeleton[b]);
+                        hermite = math.max(hermite, Gap(Sampling.At(ref baked, skeleton.Count, b, frame), unity));
+                        linear = math.max(linear, Gap(PoseAlgebra.Lerp(baked.Samples[first * skeleton.Count + b], baked.Samples[(first + 1) * skeleton.Count + b], frame - first), unity));
+                    }
+                }
+                Assert.Less(hermite.x, 2e-4f);
+                Assert.Less(hermite.y, 0.01f);
+                Assert.Greater(linear.x, 10f * hermite.x);
+                Assert.Greater(linear.y, 10f * hermite.y);
+            }
+            finally
+            {
+                sampled.Dispose();
+            }
+        }
+
+        [Test]
+        public void AStepKeyStaysAOneFrameBlendWithoutOvershoot()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var hips = Node("Hips", root, Vector3.up, Quaternion.identity);
+            Node("Arm", hips, Vector3.right, Quaternion.identity);
+            var clip = new AnimationClip { name = "Cut", frameRate = 30f };
+            created.Add(clip);
+            clip.SetCurve("Hips", typeof(Transform), "m_LocalPosition.x", new AnimationCurve(new Keyframe(0f, 0f, 0f, float.PositiveInfinity), new Keyframe(0.5f, 1f, float.PositiveInfinity, 0f), new Keyframe(1f, 1f)));
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new SkinAuthoring[0], errors);
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var sampled = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, RigBuilder.ClipKey(root, clip, 0f, rigId));
+            try
+            {
+                ref var baked = ref sampled.Value;
+                var bone = skeleton.IndexOf(hips);
+                var count = skeleton.Count;
+                Assert.AreEqual(0f, baked.Samples[14 * count + bone].Position.x, 1e-5f);
+                Assert.AreEqual(1f, baked.Samples[15 * count + bone].Position.x, 1e-5f);
+                var previous = 0f;
+                for (var x = 0.05f; x < 1f; x += 0.1f)
+                {
+                    var value = Sampling.At(ref baked, count, bone, 14f + x).Position.x;
+                    Assert.GreaterOrEqual(value, previous - 1e-5f);
+                    Assert.LessOrEqual(value, 1f + 1e-5f);
+                    previous = value;
+                    Assert.AreEqual(1f, Sampling.At(ref baked, count, bone, 15f + x).Position.x, 1e-4f);
+                    Assert.AreEqual(0f, Sampling.At(ref baked, count, bone, 13f + x).Position.x, 1e-4f);
+                }
+            }
+            finally
+            {
+                sampled.Dispose();
+            }
+        }
+
+        [Test]
+        public void TangentAndMotionLayoutsMatchTheComputeShader()
+        {
+            Assert.AreEqual(40, UnsafeUtility.SizeOf<BoneTangent>());
+            Assert.AreEqual(32, UnsafeUtility.SizeOf<GpuMotion>());
+        }
+
+        static float2 Gap(in BonePose a, in BonePose b)
+        {
+            var relative = math.mul(math.conjugate(a.Rotation), b.Rotation).value;
+            return new float2(math.distance(a.Position, b.Position), math.degrees(2f * math.atan2(math.length(relative.xyz), math.abs(relative.w))));
+        }
+
+        [Test]
         public void ARootObjectBouncedByTheClipLiftsTheBakedTopBones()
         {
             var root = Node("Root", null, new Vector3(5, 0, 0), Quaternion.Euler(0, 90, 0));
@@ -147,11 +241,12 @@ namespace SA.Tests
             Assert.AreEqual(1f, RigBuilder.MaskWeight(root, hips, new Dictionary<string, bool>()));
         }
 
-        [Test]
-        public void GpuMatchesCpuEvaluationAndSkinning()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GpuMatchesCpuEvaluationAndSkinning(bool tangents)
         {
             TestRigs.RequireGpu();
-            var rig = TestRigs.Build(5, 0.8f);
+            var rig = TestRigs.Build(5, 0.8f, tangents);
             var skinBuilder = new BlobBuilder(Allocator.Temp);
             ref var skinRoot = ref skinBuilder.ConstructRoot<SkinBlob>();
             skinRoot.Id = new Hash128(9, 9, 9, 9);

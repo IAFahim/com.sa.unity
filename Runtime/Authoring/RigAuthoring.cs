@@ -26,7 +26,7 @@ namespace SA
         public Transform MotionBone;
         public List<AvatarMask> Masks = new List<AvatarMask>();
         public List<Transform> ExtraBones = new List<Transform>();
-        public float SampleRate = 30f;
+        public float SampleRate;
         public Engine Engine = Engine.Gpu;
         public AnimationClip Autoplay;
         public float TimeScale = 1f;

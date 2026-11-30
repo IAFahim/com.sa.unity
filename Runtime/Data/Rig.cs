@@ -17,6 +17,7 @@ namespace SA
         public float Duration;
         public int FrameCount;
         public BlobArray<BonePose> Samples;
+        public BlobArray<BoneTangent> Tangents;
         public BlobArray<BonePose> Reference;
     }
 

@@ -26,6 +26,7 @@ namespace SA
     {
         public uint SampleBase, FrameCount, Layer, Mode, MaskBase;
         public float Frame, Weight;
+        public uint Smooth;
     }
 
     internal struct GpuSkin
@@ -68,7 +69,8 @@ namespace SA
                 Mode = (uint)state.Mode,
                 MaskBase = (uint)maskBase,
                 Frame = Sampling.Frame(state.Phase, state.Wrap, clip.FrameCount),
-                Weight = state.Weight * state.Fade
+                Weight = state.Weight * state.Fade,
+                Smooth = clip.Tangents.Length == clip.Samples.Length && clip.Samples.Length > 0 ? 1u : 0u
             };
         }
     }
@@ -114,6 +116,7 @@ namespace SA
         public NativeHashMap<Hash128, int2> Skins = new NativeHashMap<Hash128, int2>(16, Allocator.Persistent);
         public NativeList<GpuBone> Bones = new NativeList<GpuBone>(Allocator.Persistent);
         public NativeList<BonePose> Samples = new NativeList<BonePose>(Allocator.Persistent);
+        public NativeList<BoneTangent> Tangents = new NativeList<BoneTangent>(Allocator.Persistent);
         public NativeHashMap<Hash128, int> ClipSamples = new NativeHashMap<Hash128, int>(16, Allocator.Persistent);
         public NativeHashMap<Hash128, int> MaskBases = new NativeHashMap<Hash128, int>(16, Allocator.Persistent);
         public NativeList<float> Masks = new NativeList<float>(Allocator.Persistent);
@@ -122,6 +125,7 @@ namespace SA
         public NativeList<uint4> Influences = new NativeList<uint4>(Allocator.Persistent);
         public readonly GpuArray<GpuBone> BoneBuffer = new GpuArray<GpuBone>();
         public readonly GpuArray<BonePose> SampleBuffer = new GpuArray<BonePose>();
+        public readonly GpuArray<BoneTangent> TangentBuffer = new GpuArray<BoneTangent>();
         public readonly GpuArray<float> MaskBuffer = new GpuArray<float>();
         public readonly GpuArray<GpuSkin> SkinBuffer = new GpuArray<GpuSkin>();
         public readonly GpuArray<GpuSkinBone> SkinBoneBuffer = new GpuArray<GpuSkinBone>();
@@ -147,10 +151,17 @@ namespace SA
             if (ClipSamples.ContainsKey(clip.Id))
                 return;
             ClipSamples.Add(clip.Id, Samples.Length);
+            var baked = clip.Tangents.Length == clip.Samples.Length;
             for (var s = 0; s < clip.Samples.Length; s++)
+            {
                 Samples.Add(clip.Samples[s]);
+                Tangents.Add(baked ? clip.Tangents[s] : default);
+            }
             for (var b = 0; b < clip.Reference.Length; b++)
+            {
                 Samples.Add(clip.Reference[b]);
+                Tangents.Add(default);
+            }
         }
 
         public void Add(BlobAssetReference<BoneMask> reference)
@@ -180,6 +191,7 @@ namespace SA
         {
             BoneBuffer.Sync(commands, Bones);
             SampleBuffer.Sync(commands, Samples);
+            TangentBuffer.Sync(commands, Tangents);
             MaskBuffer.Sync(commands, Masks);
             SkinBuffer.Sync(commands, SkinTable);
             SkinBoneBuffer.Sync(commands, SkinBones);
@@ -192,6 +204,7 @@ namespace SA
             Skins.Dispose();
             Bones.Dispose();
             Samples.Dispose();
+            Tangents.Dispose();
             ClipSamples.Dispose();
             MaskBases.Dispose();
             Masks.Dispose();
@@ -200,6 +213,7 @@ namespace SA
             Influences.Dispose();
             BoneBuffer.Dispose();
             SampleBuffer.Dispose();
+            TangentBuffer.Dispose();
             MaskBuffer.Dispose();
             SkinBuffer.Dispose();
             SkinBoneBuffer.Dispose();
@@ -211,6 +225,7 @@ namespace SA
     {
         static readonly int BonesId = Shader.PropertyToID("_Bones");
         static readonly int SamplesId = Shader.PropertyToID("_Samples");
+        static readonly int TangentsId = Shader.PropertyToID("_Tangents");
         static readonly int MasksId = Shader.PropertyToID("_Masks");
         static readonly int InstancesId = Shader.PropertyToID("_Instances");
         static readonly int MotionsId = Shader.PropertyToID("_Motions");
@@ -259,6 +274,7 @@ namespace SA
             {
                 Bind(evaluateKernel, BonesId, Registry.BoneBuffer.Buffer);
                 Bind(evaluateKernel, SamplesId, Registry.SampleBuffer.Buffer);
+                Bind(evaluateKernel, TangentsId, Registry.TangentBuffer.Buffer);
                 Bind(evaluateKernel, MasksId, Registry.MaskBuffer.Buffer);
                 Bind(evaluateKernel, InstancesId, Instances.Buffer);
                 Bind(evaluateKernel, MotionsId, Motions.Buffer);
