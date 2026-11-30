@@ -2,6 +2,7 @@
 -----
 
 - Clip frame count no longer gains a frame when an FBX clip length lands a float step above a whole frame (0.93335 s at 60 Hz is 56.001 frames): the extra frame stretched playback by up to one frame by clip end, which read 10.4 deg on the head in Frank Slash Pack `GreatSword_Die03`. `RigBuilder.FrameCount` absorbs up to 0.01-0.05 frames of overshoot; the clip key now includes the frame count, so cached clip blobs rebake. A `SampleRate` of 0 or less uses the clip's own frame rate (30 when it has none).
+- Clips that share a name across files in one deep folder no longer fail to bake with "two clips resolve to the same name". A name past 60 characters is shortened with a hash suffix, and that hash kept only the first 61 bytes of the asset path, so in Frank Slash Pack all 32 whip clips repeated in `Frank_Whip_Weapon_Animation.FBX` and `Frank_Whip_Weapon_Animation 1.FBX` got the same suffix. The suffix now hashes the clip's asset GUID and local file id, which also keeps it the same across Editor sessions.
 - Transforms that clips animate but no skin uses (sword roots, props) join the skeleton, so their motion plays.
 - A `MeshRenderer` under a bone skins rigidly to that bone (one bone, no bindposes, weight 1).
 - Root transform motion is sampled with the rig at the origin, so a character placed away from the origin plays the same clip.

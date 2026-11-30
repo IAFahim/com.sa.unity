@@ -94,6 +94,40 @@ namespace SA.Tests
         }
 
         [Test]
+        public void LongDuplicateClipNamesFromFilesInOneDeepFolderStayDistinct()
+        {
+            var folderName = "SA_DuplicateNameTests_" + System.Guid.NewGuid().ToString("N");
+            var root = "Assets/" + folderName;
+            UnityEditor.AssetDatabase.CreateFolder("Assets", folderName);
+            try
+            {
+                var folder = UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(root, "Anim_FBX_Pack"));
+                var rig = Own(new GameObject("Whip")).AddComponent<RigAuthoring>();
+                var first = Own(new AnimationClip { name = "Frank_Whip_WPN_Attack01" });
+                var a = ClipInAsset(folder + "/Frank_Whip_Weapon_Animation.anim", "Frank_Whip_WPN_Attack01");
+                var b = ClipInAsset(folder + "/Frank_Whip_Weapon_Animation 1.anim", "Frank_Whip_WPN_Attack01");
+                var clips = new List<AnimationClip> { first, a, b };
+                var nameA = AnimationDiscovery.Name(rig, a, clips);
+                Assert.AreNotEqual(nameA, AnimationDiscovery.Name(rig, b, clips));
+                Assert.LessOrEqual(nameA.Length, 60);
+                Assert.AreEqual(nameA, AnimationDiscovery.Name(rig, a, clips));
+            }
+            finally
+            {
+                UnityEditor.AssetDatabase.DeleteAsset(root);
+            }
+        }
+
+        static AnimationClip ClipInAsset(string path, string name)
+        {
+            UnityEditor.AssetDatabase.CreateAsset(new AnimationClip(), path);
+            var clip = new AnimationClip { name = name };
+            UnityEditor.AssetDatabase.AddObjectToAsset(clip, path);
+            UnityEditor.AssetDatabase.SaveAssets();
+            return clip;
+        }
+
+        [Test]
         public void ReadingEditorCurvesDoesNotChangeAClipCacheKey()
         {
             var root = Own(new GameObject("Character"));

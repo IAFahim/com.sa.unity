@@ -84,9 +84,13 @@ namespace SA.Editor
             var name = clip.name + "@" + label;
             if (name.Length <= 60)
                 return name;
-            var suffix = RigBuilder.Hash(path + clip.GetEntityId()).ToString("x8");
-            return name.Substring(0, 50) + "_" + suffix;
+            return name.Substring(0, 50) + "_" + Identity(clip, path).ToString().Substring(0, 8);
         }
+
+        static Hash128 Identity(AnimationClip clip, string path) =>
+            AssetDatabase.TryGetGUIDAndLocalFileIdentifier(clip, out var guid, out long localId)
+                ? Hash128.Compute(guid + ":" + localId)
+                : Hash128.Compute(path + ":" + clip.GetEntityId().GetHashCode());
 
         static void Load(UnityEngine.Object source, List<AnimationClip> result, HashSet<string> names)
         {
