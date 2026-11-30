@@ -14,6 +14,7 @@ namespace SA.Editor
     {
         const float TangentStep = 5e-4f;
         const float JumpFloor = 1e-4f;
+        const float KeyTolerance = 1e-5f;
 
         public static uint Hash(string name)
         {
@@ -163,7 +164,7 @@ namespace SA.Editor
         {
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
-            Feed(ref hasher, "SA.Clip.6");
+            Feed(ref hasher, "SA.Clip.7");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -292,6 +293,8 @@ namespace SA.Editor
             var frames = target.FrameCount;
             var boneCount = skeleton.Count;
             var poses = new BonePose[frames * boneCount];
+            var curveOut = new float4?[poses.Length];
+            var curveIn = new float4?[poses.Length];
             var before = new BonePose[frames * boneCount];
             var after = new BonePose[frames * boneCount];
             var beforeHalf = new BonePose[frames * boneCount];
@@ -324,6 +327,7 @@ namespace SA.Editor
                 var top = new bool[boneCount];
                 for (var b = 0; b < boneCount; b++)
                     top[b] = mapped[b] != null && mapped[b].parent != null && skeleton.IndexOf(skeleton[b].parent) < 0;
+                var rotationCurves = RotationCurves.Find(clip, sampleTarget.transform, mapped, top);
 
                 void Capture(float time, BonePose[] output, int start)
                 {
@@ -363,6 +367,16 @@ namespace SA.Editor
                     }
                     if (step <= 0f)
                         continue;
+                    for (var b = 0; b < boneCount; b++)
+                    {
+                        if (rotationCurves[b] == null)
+                            continue;
+                        var at = poses[start + b].Rotation.value;
+                        if (f < frames - 1)
+                            curveOut[start + b] = rotationCurves[b].Slope(at, time, step);
+                        if (f > 0)
+                            curveIn[start + b] = rotationCurves[b].Slope(at, time, -step);
+                    }
                     if (f > 0)
                     {
                         Capture(time - step, before, start);
@@ -438,7 +452,13 @@ namespace SA.Editor
             var tangents = builder.Allocate(ref target.Tangents, poses.Length);
             var perFrame = step > 0f ? frameSeconds / step : 0f;
             for (var i = 0; i + boneCount < poses.Length; i++)
+            {
                 tangents[i] = Tangent(poses[i], poses[i + boneCount], afterHalf[i], after[i], beforeHalf[i + boneCount], before[i + boneCount], perFrame);
+                if (curveOut[i] is float4 slopeOut)
+                    tangents[i].RotationOut = new half4(slopeOut * perFrame);
+                if (curveIn[i + boneCount] is float4 slopeIn)
+                    tangents[i].RotationIn = new half4(slopeIn * perFrame);
+            }
             var reference = builder.Allocate(ref target.Reference, boneCount);
             for (var b = 0; b < boneCount; b++)
                 reference[b] = referencePose[b];
@@ -463,11 +483,89 @@ namespace SA.Editor
             };
         }
 
+        static bool Jump(float3 residual, float3 full) => math.length(residual) > math.max(JumpFloor, 0.75f * math.length(full));
+        static bool Jump(float4 residual, float4 full) => math.length(residual) > math.max(JumpFloor, 0.75f * math.length(full));
+
         static float3 Slope(float3 half, float3 full, float3 secant, float perFrame) =>
-            math.length(2f * half - full) > JumpFloor ? secant : (4f * half - full) * perFrame;
+            Jump(2f * half - full, full) ? secant : (4f * half - full) * perFrame;
 
         static float4 Slope(float4 half, float4 full, float4 secant, float perFrame) =>
-            math.length(2f * half - full) > JumpFloor ? secant : (4f * half - full) * perFrame;
+            Jump(2f * half - full, full) ? secant : (4f * half - full) * perFrame;
+
+        sealed class RotationCurves
+        {
+            readonly AnimationCurve[] curves;
+            readonly Keyframe[][] keys;
+
+            RotationCurves(AnimationCurve[] curves)
+            {
+                this.curves = curves;
+                keys = Array.ConvertAll(curves, curve => curve.keys);
+            }
+
+            public static RotationCurves[] Find(AnimationClip clip, Transform animationRoot, Transform[] mapped, bool[] top)
+            {
+                var found = new AnimationCurve[mapped.Length][];
+                var bones = new Dictionary<string, int>();
+                for (var b = 0; b < mapped.Length; b++)
+                    if (mapped[b] != null && !top[b] && mapped[b].IsChildOf(animationRoot))
+                        bones[AnimationUtility.CalculateTransformPath(mapped[b], animationRoot)] = b;
+                foreach (var binding in AnimationUtility.GetCurveBindings(clip))
+                {
+                    if (binding.type != typeof(Transform) || !binding.propertyName.StartsWith("m_LocalRotation.") || !bones.TryGetValue(binding.path, out var bone))
+                        continue;
+                    var component = "xyzw".IndexOf(binding.propertyName[binding.propertyName.Length - 1]);
+                    if (component < 0)
+                        continue;
+                    found[bone] ??= new AnimationCurve[4];
+                    found[bone][component] = AnimationUtility.GetEditorCurve(clip, binding);
+                }
+                var result = new RotationCurves[mapped.Length];
+                for (var b = 0; b < mapped.Length; b++)
+                    if (found[b] != null && Array.IndexOf(found[b], null) < 0)
+                        result[b] = new RotationCurves(found[b]);
+                return result;
+            }
+
+            public float4? Slope(float4 at, float time, float step)
+            {
+                var low = math.min(time, time + step);
+                var high = math.max(time, time + step);
+                foreach (var list in keys)
+                {
+                    var j = KeyAtOrBefore(list, low + KeyTolerance);
+                    if (j < 0 || j + 1 >= list.Length || list[j + 1].time < high - KeyTolerance)
+                        return null;
+                    if (float.IsInfinity(list[j].outTangent) || float.IsInfinity(list[j + 1].inTangent))
+                        return null;
+                }
+                var origin = Raw(time);
+                var length = math.length(origin);
+                if (length < 1e-6f)
+                    return null;
+                var slope = (4f * (Raw(time + step * 0.5f) - origin) - (Raw(time + step) - origin)) * math.sign(step);
+                return slope * (math.dot(origin, at) < 0f ? -1f : 1f) / length;
+            }
+
+            float4 Raw(float time) => new float4(curves[0].Evaluate(time), curves[1].Evaluate(time), curves[2].Evaluate(time), curves[3].Evaluate(time));
+
+            static int KeyAtOrBefore(Keyframe[] list, float time)
+            {
+                int low = 0, high = list.Length - 1, found = -1;
+                while (low <= high)
+                {
+                    var mid = (low + high) >> 1;
+                    if (list[mid].time <= time)
+                    {
+                        found = mid;
+                        low = mid + 1;
+                    }
+                    else
+                        high = mid - 1;
+                }
+                return found;
+            }
+        }
 
         static int MotionIndex(Transform root, List<Transform> skeleton, Transform requested)
         {

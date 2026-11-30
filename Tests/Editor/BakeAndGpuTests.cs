@@ -92,6 +92,56 @@ namespace SA.Tests
         }
 
         [Test]
+        public void BakedRotationsFollowUnityThroughFastQuaternionSwings()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var hips = Node("Hips", root, Vector3.up, Quaternion.identity);
+            var chain = Node("Chain", hips, new Vector3(0.3f, 0f, 0f), Quaternion.identity);
+            var clip = new AnimationClip { name = "Chain", frameRate = 25f };
+            created.Add(clip);
+            float[][] keys =
+            {
+                new[] { 0.2980f, 0.5812f, 0.4799f, -1.71f, 2.27f, -3.51f },
+                new[] { -0.6517f, 0.1877f, -0.2657f, 5.26f, 4.83f, -8.64f },
+                new[] { -0.6383f, 0.1461f, -0.2076f, 6.46f, 5.38f, -6.46f },
+                new[] { 0.2813f, 0.7782f, 0.8100f, 2.97f, 6.61f, -0.72f },
+            };
+            string[] components = { "x", "y", "z", "w" };
+            for (var c = 0; c < 4; c++)
+            {
+                var k = keys[c];
+                clip.SetCurve("Hips/Chain", typeof(Transform), "m_LocalRotation." + components[c], new AnimationCurve(
+                    new Keyframe(0f, k[0], k[3], k[3]), new Keyframe(0.04f, k[1], k[4], k[4]), new Keyframe(0.08f, k[2], k[5], k[5])));
+            }
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new SkinAuthoring[0], errors);
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var sampled = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, RigBuilder.ClipKey(root, clip, 0f, rigId));
+            try
+            {
+                ref var baked = ref sampled.Value;
+                Assert.AreEqual(3, baked.FrameCount);
+                var bone = skeleton.IndexOf(chain);
+                var hermite = 0f;
+                var linear = 0f;
+                for (var frame = 0.05f; frame < 2f; frame += 0.05f)
+                {
+                    clip.SampleAnimation(root.gameObject, frame / 25f);
+                    var unity = RigBuilder.Local(chain);
+                    var first = (int)frame;
+                    hermite = math.max(hermite, Gap(Sampling.At(ref baked, skeleton.Count, bone, frame), unity).y);
+                    linear = math.max(linear, Gap(PoseAlgebra.Lerp(baked.Samples[first * skeleton.Count + bone], baked.Samples[(first + 1) * skeleton.Count + bone], frame - first), unity).y);
+                }
+                Assert.Greater(linear, 5f);
+                Assert.Less(hermite, 0.05f);
+            }
+            finally
+            {
+                sampled.Dispose();
+            }
+        }
+
+        [Test]
         public void BakedClipsFollowUnityCurvesBetweenSamples()
         {
             var root = Node("Root", null, new Vector3(5, 0, 0), Quaternion.Euler(0, 90, 0));
