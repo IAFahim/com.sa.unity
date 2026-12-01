@@ -582,6 +582,48 @@ namespace SA.Tests
         }
 
         [Test]
+        public void BuildClipScalingTheRootGrowsTheTopBones()
+        {
+            var root = new GameObject("Root").transform;
+            var weapon = new GameObject("Weapon").transform;
+            weapon.SetParent(root, false);
+            weapon.localPosition = new Vector3(0f, 1f, 0.5f);
+            var meshObj = new GameObject("Mesh");
+            meshObj.transform.SetParent(root, false);
+            var mesh = new Mesh { vertices = new[] { Vector3.zero, Vector3.right, Vector3.up }, triangles = new[] { 0, 1, 2 }, bindposes = new[] { Matrix4x4.identity }, boneWeights = new[] { new BoneWeight { boneIndex0 = 0, weight0 = 1f }, new BoneWeight { boneIndex0 = 0, weight0 = 1f }, new BoneWeight { boneIndex0 = 0, weight0 = 1f } } };
+            meshObj.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var skin = meshObj.AddComponent<SkinAuthoring>();
+            skin.Bones = new[] { weapon };
+            var clip = new AnimationClip { frameRate = 30f };
+            foreach (var axis in new[] { "x", "y", "z" })
+                clip.SetCurve("", typeof(Transform), "m_LocalScale." + axis, AnimationCurve.Linear(0f, 0.25f, 1f, 1f));
+            created.Add(root.gameObject);
+            created.Add(mesh);
+            created.Add(clip);
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new[] { skin }, new List<string>(), null);
+            var rigId = RigBuilder.RigId(root, skeleton);
+            var baked = RigBuilder.BuildClip(root, skeleton, clip, 0f, rigId, RigBuilder.ClipKey(root, clip, 0f, rigId), false, null, null);
+            try
+            {
+                ref var value = ref baked.Value;
+                var w = skeleton.IndexOf(weapon);
+                var count = skeleton.Count;
+                var first = value.Samples[w];
+                var last = value.Samples[(value.FrameCount - 1) * count + w];
+                Assert.AreEqual(0.25f, first.Scale.x, 1e-3f);
+                Assert.AreEqual(0.25f, first.Position.y, 1e-3f);
+                Assert.AreEqual(0.125f, first.Position.z, 1e-3f);
+                Assert.AreEqual(1f, last.Scale.y, 1e-3f);
+                Assert.AreEqual(1f, last.Position.y, 1e-3f);
+                Assert.AreEqual(0.5f, last.Position.z, 1e-3f);
+            }
+            finally
+            {
+                baked.Dispose();
+            }
+        }
+
+        [Test]
         public void MotionEnvelopeAndExpandedBoundsCoverRootMotionAndRotatedSkinSpace()
         {
             var root = new GameObject("Root").transform;

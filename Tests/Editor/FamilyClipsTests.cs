@@ -1073,6 +1073,46 @@ namespace SA.Tests
             }
         }
 
+        [Test]
+        public void APropOnTheHumanoidRootStaysPutWhileRootMotionMovesTheBody()
+        {
+            var rig = HumanoidRig(0.5f, out var avatar);
+            var prop = new GameObject("Dagger").transform;
+            prop.SetParent(rig.transform, false);
+            prop.localPosition = new Vector3(0.2f, 1f, 0.1f);
+            var hips = rig.transform.Find(Prefix + "Hips");
+            var clip = MuscleClip("Lunge", 1f, ("RootT.y", _ => 1f), ("RootT.z", t => 0.6f * t));
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(rig.transform, new[] { clip }, new SkinAuthoring[0], errors, new[] { prop });
+            var rigId = RigBuilder.RigId(rig.transform, skeleton);
+            var baked = RigBuilder.BuildClip(rig.transform, skeleton, clip, 0f, rigId, RigBuilder.ClipKey(rig.transform, clip, 0f, rigId));
+            try
+            {
+                Assert.IsEmpty(errors);
+                ref var value = ref baked.Value;
+                var count = skeleton.Count;
+                var p = skeleton.IndexOf(prop);
+                var h = skeleton.IndexOf(hips);
+                var last = value.FrameCount - 1;
+                Assert.Greater(Mathf.Abs(value.Samples[last * count + h].Position.z - value.Samples[h].Position.z), 0.1f, "the clip should carry the body forward");
+                for (var f = 0; f <= last; f++)
+                {
+                    var pose = value.Samples[f * count + p];
+                    Assert.AreEqual(0.2f, pose.Position.x, 1e-4f, "frame " + f);
+                    Assert.AreEqual(1f, pose.Position.y, 1e-4f, "frame " + f);
+                    Assert.AreEqual(0.1f, pose.Position.z, 1e-4f, "frame " + f);
+                    Assert.AreEqual(1f, Mathf.Abs(pose.Rotation.value.w), 1e-4f, "frame " + f);
+                }
+            }
+            finally
+            {
+                baked.Dispose();
+                UnityEngine.Object.DestroyImmediate(clip);
+                UnityEngine.Object.DestroyImmediate(rig);
+                UnityEngine.Object.DestroyImmediate(avatar);
+            }
+        }
+
         [Test, Explicit, Category("RealAssets")]
         public void CorpusSweepPassesEveryHumanoidClip()
         {

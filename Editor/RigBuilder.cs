@@ -168,7 +168,7 @@ namespace SA.Editor
         {
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
-            Feed(ref hasher, "SA.Clip.8");
+            Feed(ref hasher, "SA.Clip.10");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -350,9 +350,15 @@ namespace SA.Editor
                 var restCopyWorldToLocal = copy.transform.worldToLocalMatrix;
                 var restCopyRotationInv = math.inverse((quaternion)copy.transform.rotation);
                 var top = new bool[boneCount];
+                var restParentScale = new float3[boneCount];
                 for (var b = 0; b < boneCount; b++)
+                {
                     top[b] = mapped[b] != null && mapped[b].parent != null && skeleton.IndexOf(skeleton[b].parent) < 0;
+                    if (top[b])
+                        restParentScale[b] = mapped[b].parent.lossyScale;
+                }
                 var rotationCurves = RotationCurves.Find(clip, sampleTarget.transform, mapped, top);
+                var carries = Carriers(clip, sampleTarget.transform, mapped, top);
 
                 void Capture(float time, BonePose[] output, int start)
                 {
@@ -364,7 +370,9 @@ namespace SA.Editor
                         var pose = mapped[b] != null ? Local(mapped[b]) : Local(skeleton[b]);
                         if (top[b])
                         {
-                            if (!inPlace)
+                            var grown = math.select((float3)mapped[b].parent.lossyScale / restParentScale[b], 1f, restParentScale[b] == 0f);
+                            pose.Scale *= grown;
+                            if (carries[b] && !inPlace)
                             {
                                 var parentDelta = (float4x4)(restCopyWorldToLocal * mapped[b].parent.localToWorldMatrix);
                                 pose.Position = math.transform(parentDelta, pose.Position);
@@ -372,7 +380,9 @@ namespace SA.Editor
                             }
                             else
                             {
-                                pose.Position += (float3)mapped[b].parent.InverseTransformVector(up * lift);
+                                if (carries[b])
+                                    pose.Position += (float3)mapped[b].parent.InverseTransformVector(up * lift);
+                                pose.Position *= grown;
                             }
                         }
                         output[start + b] = pose;
@@ -624,6 +634,30 @@ namespace SA.Editor
                 }
                 return found;
             }
+        }
+
+        static bool[] Carriers(AnimationClip clip, Transform animationRoot, Transform[] mapped, bool[] top)
+        {
+            var animated = new List<Transform>();
+            foreach (var binding in AnimationUtility.GetCurveBindings(clip))
+            {
+                if (binding.type != typeof(Transform))
+                    continue;
+                if (binding.path.Length == 0)
+                    return top;
+                if (animationRoot.Find(binding.path) is { } bone)
+                    animated.Add(bone);
+            }
+            var animator = animationRoot.GetComponent<Animator>();
+            if (clip.isHumanMotion && animator != null && animator.avatar != null && animator.avatar.isHuman)
+                foreach (var human in animator.avatar.humanDescription.human)
+                    if (Find(animationRoot, human.boneName) is { } bone)
+                        animated.Add(bone);
+            var carries = new bool[mapped.Length];
+            for (var b = 0; b < mapped.Length; b++)
+                if (top[b])
+                    carries[b] = animated.Exists(bone => bone.IsChildOf(mapped[b]));
+            return carries;
         }
 
         static int MotionIndex(Transform root, List<Transform> skeleton, Transform requested)

@@ -111,7 +111,7 @@ namespace SA.Editor
             var cpu = authoring.Engine == Engine.Cpu || authoring.FootIK || features.Length > 0;
             if (!cpu)
                 foreach (var renderer in GetComponentsInChildren<Renderer>())
-                    if (!renderer.TryGetComponent<SkinAuthoring>(out _))
+                    if (!renderer.TryGetComponent<SkinAuthoring>(out _) && Draws(renderer))
                         for (var t = renderer.transform; t != null && t != root; t = t.parent)
                             if (skeletonSet.Contains(t))
                             {
@@ -247,6 +247,9 @@ namespace SA.Editor
             foreach (var entry in skinEntries)
                 bakedSkins.Add(entry);
         }
+
+        static bool Draws(Renderer renderer) =>
+            renderer is not MeshRenderer || renderer.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh != null && filter.sharedMesh.vertexCount > 0;
     }
 
     [WorldSystemFilter(WorldSystemFilterFlags.BakingSystem)]

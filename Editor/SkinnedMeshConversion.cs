@@ -44,6 +44,13 @@ namespace SA.Editor
                 Debug.LogError($"SA: {selected.name}: no RigAuthoring on the selection or its parents. Add RigAuthoring to the character root first.", selected);
                 return 0;
             }
+            foreach (var animator in rig.GetComponentsInChildren<Animator>(true))
+            {
+                if (animator.hasTransformHierarchy)
+                    continue;
+                Undo.RegisterFullObjectHierarchyUndo(animator.gameObject, "Deoptimize Transform Hierarchy");
+                AnimatorUtility.DeoptimizeTransformHierarchy(animator.gameObject);
+            }
             var converted = 0;
             foreach (var smr in rig.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
@@ -83,7 +90,7 @@ namespace SA.Editor
             {
                 if (mr.transform == rig.transform || mr.TryGetComponent<SkinAuthoring>(out _))
                     continue;
-                if (!mr.TryGetComponent<MeshFilter>(out var filter) || filter.sharedMesh == null)
+                if (!mr.TryGetComponent<MeshFilter>(out var filter) || filter.sharedMesh == null || filter.sharedMesh.vertexCount == 0)
                     continue;
                 var skin = Undo.AddComponent<SkinAuthoring>(mr.gameObject);
                 skin.Rig = rig;
