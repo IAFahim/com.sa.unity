@@ -13,10 +13,23 @@ namespace SA
         public static float Weight(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, in ClipState state, int bone) =>
             Contributes(ref rig, clips, masks, state) ? state.Weight * state.Fade * masks[state.Mask.Index].Value.Value.Weights[bone] : 0f;
 
+        public static bool Mirrored(ReadOnlySpan<ClipAsset> clips, in ClipState state) => state.Mirror != clips[state.Clip.Index].Mirror;
+
         public static BonePose Sample(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, in ClipState state, int bone)
         {
             ref var clip = ref clips[state.Clip.Index].Value.Value;
-            return Sampling.At(ref clip, rig.Bones.Length, bone, Sampling.Frame(state.Phase, state.Wrap, clip.FrameCount));
+            var frame = Sampling.Frame(state.Phase, state.Wrap, clip.FrameCount);
+            var source = Mirrored(clips, state) ? Mirroring.Source(ref rig, bone) : -1;
+            return source < 0
+                ? Sampling.At(ref clip, rig.Bones.Length, bone, frame)
+                : Mirroring.Apply(rig.Mirror[bone], Sampling.At(ref clip, rig.Bones.Length, source, frame));
+        }
+
+        public static BonePose Reference(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, in ClipState state, int bone)
+        {
+            ref var clip = ref clips[state.Clip.Index].Value.Value;
+            var source = Mirrored(clips, state) ? Mirroring.Source(ref rig, bone) : -1;
+            return source < 0 ? clip.Reference[bone] : Mirroring.Apply(rig.Mirror[bone], clip.Reference[source]);
         }
 
         public static bool NextLayer(ReadOnlySpan<ClipState> states, int after, out int layer)
@@ -53,7 +66,7 @@ namespace SA
                         continue;
                     var weight = Weight(ref rig, clips, masks, state, bone);
                     if (weight > 0f)
-                        pose = PoseAlgebra.Accumulate(pose, PoseAlgebra.Delta(Sample(ref rig, clips, state, bone), clips[state.Clip.Index].Value.Value.Reference[bone]), weight);
+                        pose = PoseAlgebra.Accumulate(pose, PoseAlgebra.Delta(Sample(ref rig, clips, state, bone), Reference(ref rig, clips, state, bone)), weight);
                 }
             }
             return pose;

@@ -15,6 +15,9 @@ namespace SA
         public float3 RestPosition;
         public float4 RestRotation;
         public float3 RestScale;
+        public int MirrorSource;
+        public float4 MirrorBefore;
+        public float4 MirrorAfter;
     }
 
     internal struct GpuInstance
@@ -26,7 +29,8 @@ namespace SA
     {
         public uint SampleBase, FrameCount, Layer, Mode, MaskBase;
         public float Frame, Weight;
-        public uint Smooth;
+        public uint Flags;
+        public const uint Smooth = 1u, Mirror = 2u;
     }
 
     internal struct GpuSkin
@@ -59,7 +63,7 @@ namespace SA
 
         public static float4x4 Pack(float3x4 m) => new float4x4(new float4(m.c0, 0f), new float4(m.c1, 0f), new float4(m.c2, 0f), new float4(m.c3, 1f));
 
-        public static GpuMotion Motion(ref Clip clip, in ClipState state, int sampleBase, int maskBase)
+        public static GpuMotion Motion(ref Clip clip, in ClipState state, int sampleBase, int maskBase, bool mirror = false)
         {
             return new GpuMotion
             {
@@ -70,7 +74,7 @@ namespace SA
                 MaskBase = (uint)maskBase,
                 Frame = Sampling.Frame(state.Phase, state.Wrap, clip.FrameCount),
                 Weight = state.Weight * state.Fade,
-                Smooth = clip.Tangents.Length == clip.Samples.Length && clip.Samples.Length > 0 ? 1u : 0u
+                Flags = (clip.Tangents.Length == clip.Samples.Length && clip.Samples.Length > 0 ? GpuMotion.Smooth : 0u) | (mirror ? GpuMotion.Mirror : 0u)
             };
         }
     }
@@ -141,7 +145,12 @@ namespace SA
             for (var b = 0; b < boneCount; b++)
             {
                 var rest = rig.Bones[b].Rest;
-                Bones.Add(new GpuBone { Parent = rig.Bones[b].Parent, RestPosition = rest.Position, RestRotation = rest.Rotation.value, RestScale = rest.Scale });
+                var mirror = b < rig.Mirror.Length ? rig.Mirror[b] : new BoneMirror { Source = -1, Before = quaternion.identity, After = quaternion.identity };
+                Bones.Add(new GpuBone
+                {
+                    Parent = rig.Bones[b].Parent, RestPosition = rest.Position, RestRotation = rest.Rotation.value, RestScale = rest.Scale,
+                    MirrorSource = mirror.Source, MirrorBefore = mirror.Before.value, MirrorAfter = mirror.After.value
+                });
             }
         }
 

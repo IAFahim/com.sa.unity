@@ -51,6 +51,21 @@ float4 ConjugateRotation(float4 q)
     return float4(-q.xyz, q.w);
 }
 
+float3 RotateVector(float4 q, float3 v)
+{
+    float3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+BonePose MirrorPose(BonePose source, float4 before, float4 after)
+{
+    BonePose result;
+    result.Position = RotateVector(before, float3(-source.Position.x, source.Position.yz));
+    result.Rotation = NormalizeRotation(MulRotation(before, MulRotation(float4(source.Rotation.x, -source.Rotation.yz, source.Rotation.w), after)));
+    result.Scale = source.Scale;
+    return result;
+}
+
 BonePose LerpPose(BonePose a, BonePose b, float x)
 {
     BonePose result;

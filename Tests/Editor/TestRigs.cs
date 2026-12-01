@@ -62,14 +62,20 @@ namespace SA.Tests
 
         public static BonePose Pose(float x, quaternion rotation) => new BonePose { Position = new float3(x, 1f, 0f), Rotation = rotation, Scale = 1f };
 
-        public static TestRig Build(int frames = 3, float duration = 1f, bool tangents = false)
+        public static TestRig Build(int frames = 3, float duration = 1f, bool tangents = false, bool mirror = false)
         {
             var builder = new BlobBuilder(Allocator.Temp);
             ref var rig = ref builder.ConstructRoot<RigBlob>();
-            rig.Id = new Hash128(1, 2, 3, 4);
+            rig.Id = new Hash128(1, 2, 3, mirror ? 5u : 4u);
             var bones = builder.Allocate(ref rig.Bones, 2);
             bones[0] = new Bone { Parent = -1, Rest = BonePose.Identity, NameHash = 1 };
             bones[1] = new Bone { Parent = 0, Rest = Pose(0f, RestTilt), NameHash = 2 };
+            if (mirror)
+            {
+                var table = builder.Allocate(ref rig.Mirror, 2);
+                table[0] = new BoneMirror { Source = 1, Before = quaternion.RotateY(0.3f), After = quaternion.RotateZ(-0.2f) };
+                table[1] = new BoneMirror { Source = 0, Before = quaternion.RotateX(0.4f), After = quaternion.EulerXYZ(0.1f, -0.5f, 0.25f) };
+            }
             var result = new TestRig { Skeleton = builder.CreateBlobAssetReference<RigBlob>(Allocator.Persistent), Clips = new ClipAsset[2], Masks = new MaskAsset[2] };
             builder.Dispose();
             for (var c = 0; c < 2; c++)

@@ -1,4 +1,5 @@
 using Unity.Entities;
+using Unity.Mathematics;
 
 namespace SA
 {
@@ -29,10 +30,18 @@ namespace SA
         public BlobArray<float> Weights;
     }
 
+    public struct BoneMirror
+    {
+        public int Source;
+        public quaternion Before;
+        public quaternion After;
+    }
+
     public struct RigBlob
     {
         public Hash128 Id;
         public BlobArray<Bone> Bones;
+        public BlobArray<BoneMirror> Mirror;
     }
 
     [InternalBufferCapacity(0)]
@@ -41,6 +50,7 @@ namespace SA
         public BlobAssetReference<Clip> Value;
         public uint NameHash;
         public float FootIK;
+        public bool Mirror;
     }
 
     [InternalBufferCapacity(0)]

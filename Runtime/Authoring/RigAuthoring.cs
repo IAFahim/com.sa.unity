@@ -12,6 +12,8 @@ namespace SA
         public string Name;
         public bool InPlace;
         public bool DisableFootIK;
+        [Tooltip("Play this clip reflected left to right, a right-hand stab as a left-hand one. PlayOptions.WithMirror flips it at runtime.")]
+        public bool Mirror;
     }
 
     [DisallowMultipleComponent]
@@ -48,6 +50,14 @@ namespace SA
                 if (option.Clip == clip)
                     return !option.DisableFootIK;
             return true;
+        }
+
+        public bool IsMirrored(AnimationClip clip)
+        {
+            foreach (var option in ClipOptions)
+                if (option.Clip == clip)
+                    return option.Mirror;
+            return false;
         }
     }
 }

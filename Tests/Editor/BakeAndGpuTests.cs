@@ -329,10 +329,12 @@ namespace SA.Tests
         [TestCase(false)]
         [TestCase(true)]
         [TestCase(true, true)]
-        public void GpuMatchesCpuEvaluationAndSkinning(bool tangents, bool offsets = false)
+        [TestCase(true, false, true)]
+        public void GpuMatchesCpuEvaluationAndSkinning(bool tangents, bool offsets = false, bool mirror = false)
         {
             TestRigs.RequireGpu();
-            var rig = TestRigs.Build(5, 0.8f, tangents);
+            var rig = TestRigs.Build(5, 0.8f, tangents, mirror);
+            rig.Clips[1].Mirror = mirror;
             var skinBuilder = new BlobBuilder(Allocator.Temp);
             ref var skinRoot = ref skinBuilder.ConstructRoot<SkinBlob>();
             skinRoot.Id = new Hash128(9, 9, 9, 9);
@@ -353,7 +355,7 @@ namespace SA.Tests
                 var states = world.EntityManager.AddBuffer<ClipState>(world.EntityManager.CreateEntity());
                 Playback.Blend(ref states, new[] { TestRigs.Clip(rig, 0), TestRigs.Clip(rig, 1) }, new[] { 0.35f, 0.65f }, 0f, PlayOptions.Default);
                 Playback.CrossFade(ref states, TestRigs.Clip(rig, 1), 1f, PlayOptions.Default.WithLayer(1).WithMask(TestRigs.Mask(rig, 1)).WithWrap(Wrap.PingPong));
-                Playback.Play(ref states, TestRigs.Clip(rig, 0), PlayOptions.Default.WithLayer(2).WithMode(ClipMode.Additive).WithWrap(Wrap.Clamp));
+                Playback.Play(ref states, TestRigs.Clip(rig, 0), PlayOptions.Default.WithLayer(2).WithMode(ClipMode.Additive).WithWrap(Wrap.Clamp).WithMirror(mirror));
                 Playback.Step(ref states, rig.Clips, 0.43f);
                 rig.Register(pipeline.Registry);
                 pipeline.Registry.Add(skin);
@@ -361,7 +363,7 @@ namespace SA.Tests
                 var motions = new NativeList<GpuMotion>(Allocator.Temp);
                 for (var i = 0; i < states.Length; i++)
                     if (Evaluation.Contributes(ref rig.Value, rig.Clips, rig.Masks, states[i]))
-                        motions.Add(GpuFrame.Motion(ref rig.Clips[states[i].Clip.Index].Value.Value, states[i], pipeline.Registry.ClipSamples[rig.Clips[states[i].Clip.Index].Value.Value.Id], pipeline.Registry.MaskBases[rig.Masks[states[i].Mask.Index].Value.Value.Id]));
+                        motions.Add(GpuFrame.Motion(ref rig.Clips[states[i].Clip.Index].Value.Value, states[i], pipeline.Registry.ClipSamples[rig.Clips[states[i].Clip.Index].Value.Value.Id], pipeline.Registry.MaskBases[rig.Masks[states[i].Mask.Index].Value.Value.Id], Evaluation.Mirrored(rig.Clips, states[i])));
                 var instances = new NativeArray<GpuInstance>(1, Allocator.Temp);
                 instances[0] = new GpuInstance { BoneBase = (uint)record.BoneBase, BoneCount = 2, PoseBase = 0, MotionBase = 0, MotionCount = (uint)motions.Length, OffsetBase = 1, OffsetCount = offsets ? 2u : 0u };
                 var added = new NativeArray<BonePose>(3, Allocator.Temp);
@@ -379,6 +381,15 @@ namespace SA.Tests
                 var view = states.AsNativeArray().AsReadOnlySpan();
                 var local0 = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 0);
                 var local1 = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 1);
+                if (mirror)
+                {
+                    var plain = view.ToArray();
+                    for (var i = 0; i < plain.Length; i++)
+                        plain[i].Mirror = false;
+                    var plainClips = (ClipAsset[])rig.Clips.Clone();
+                    plainClips[1].Mirror = false;
+                    Assert.Greater(TestRigs.Distance(Evaluation.Bone(ref rig.Value, plainClips, rig.Masks, plain, 0), local0), 1e-2f, "mirroring changed the pose");
+                }
                 if (offsets)
                 {
                     local0 = PoseAlgebra.Offset(local0, added[1]);

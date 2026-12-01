@@ -111,6 +111,7 @@ namespace SA
             hash = (hash ^ options.Layer) * 16777619u;
             hash = (hash ^ (uint)options.Mode) * 16777619u;
             hash = (hash ^ options.Mask.Index) * 16777619u;
+            hash = (hash ^ (options.Mirror ? 1u : 0u)) * 16777619u;
             for (var i = 0; i < clips.Length; i++)
                 hash = (hash ^ clips[i].Index) * 16777619u;
             return hash;

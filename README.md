@@ -48,6 +48,8 @@ Commands state the desired end state of a layer, so calling them every frame is 
 
 `PlayOptions` carries layer, mode (`Override` or `Additive`), mask, wrap (`Loop`, `Clamp`, `PingPong`) and speed. Speed 0 pauses. `TimeScale` scales one character.
 
+`PlayOptions.WithMirror(true)` plays a clip reflected left to right, so a right-hand stab becomes a left-hand one with no second clip. The **Mirror** tick next to a clip in **Resolved animations** does the same for every play of that clip; the two flip each other, so a clip ticked Mirror plays unmirrored with `WithMirror(true)`. Each bone plays its partner's motion reflected across the character's left/right plane and turned into its own rest frame, so a rig whose arms rest asymmetrically still mirrors cleanly. Partners come from the Humanoid Avatar's Left/Right bones, then from names that swap the side word (`LeftArm`/`RightArm`, `Bip001 L Thigh`/`Bip001 R Thigh`, `thigh_l`/`thigh_r`, `Hand.L`/`Hand.R`), then from the bone at the reflected rest position. A bone with no partner, such as a sword held in one hand, keeps its own pose, as does any bone whose parent has no mirrored partner. Mirroring costs one sample and two quaternion products per bone on both engines.
+
 Shared data
 -----------
 

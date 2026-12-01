@@ -154,7 +154,12 @@ namespace SA.Editor
         public static unsafe Hash128 RigId(Transform root, List<Transform> skeleton)
         {
             var hasher = new xxHash3.StreamingState(false);
-            Feed(ref hasher, "SA.Skeleton.3");
+            Feed(ref hasher, "SA.Skeleton.4");
+            foreach (var mirror in MirrorTable(root, skeleton))
+            {
+                var entry = mirror;
+                hasher.Update(&entry, sizeof(BoneMirror));
+            }
             foreach (var bone in skeleton)
             {
                 Feed(ref hasher, AnimationUtility.CalculateTransformPath(bone, root));
@@ -270,18 +275,52 @@ namespace SA.Editor
                 hasher.Update(data, bytes.Length);
         }
 
-        public static BlobAssetReference<RigBlob> BuildRig(List<Transform> skeleton, Hash128 id)
+        public static BlobAssetReference<RigBlob> BuildRig(List<Transform> skeleton, Hash128 id, Transform root = null)
         {
             using var builder = new BlobBuilder(Allocator.Temp);
             ref var rig = ref builder.ConstructRoot<RigBlob>();
             rig.Id = id;
+            var parents = Parents(skeleton);
+            var bones = builder.Allocate(ref rig.Bones, skeleton.Count);
+            for (var i = 0; i < skeleton.Count; i++)
+                bones[i] = new Bone { Parent = parents[i], Rest = Local(skeleton[i]), NameHash = Hash(skeleton[i].name) };
+            var table = MirrorTable(root, skeleton);
+            var mirror = builder.Allocate(ref rig.Mirror, table.Length);
+            for (var i = 0; i < table.Length; i++)
+                mirror[i] = table[i];
+            return builder.CreateBlobAssetReference<RigBlob>(Allocator.Persistent);
+        }
+
+        static int[] Parents(List<Transform> skeleton)
+        {
             var index = new Dictionary<Transform, int>(skeleton.Count);
             for (var i = 0; i < skeleton.Count; i++)
                 index[skeleton[i]] = i;
-            var bones = builder.Allocate(ref rig.Bones, skeleton.Count);
+            var parents = new int[skeleton.Count];
             for (var i = 0; i < skeleton.Count; i++)
-                bones[i] = new Bone { Parent = index.TryGetValue(skeleton[i].parent, out var parent) ? parent : -1, Rest = Local(skeleton[i]), NameHash = Hash(skeleton[i].name) };
-            return builder.CreateBlobAssetReference<RigBlob>(Allocator.Persistent);
+                parents[i] = skeleton[i].parent != null && index.TryGetValue(skeleton[i].parent, out var parent) ? parent : -1;
+            return parents;
+        }
+
+        public static BoneMirror[] MirrorTable(Transform root, List<Transform> skeleton)
+        {
+            var count = skeleton.Count;
+            if (count == 0)
+                return Array.Empty<BoneMirror>();
+            root ??= skeleton[0].root;
+            var parents = Parents(skeleton);
+            var rests = new BonePose[count];
+            var frames = new quaternion[count];
+            var rootRotation = Quaternion.Inverse(root.rotation);
+            for (var i = 0; i < count; i++)
+            {
+                rests[i] = Local(skeleton[i]);
+                var parent = skeleton[i].parent;
+                frames[i] = parents[i] < 0 && parent != null ? (quaternion)(rootRotation * parent.rotation) : quaternion.identity;
+            }
+            var table = new BoneMirror[count];
+            Mirroring.Build(parents, rests, frames, MirrorPairs.Find(root, skeleton), table);
+            return table;
         }
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null)

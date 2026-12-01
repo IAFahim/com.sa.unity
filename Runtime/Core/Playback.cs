@@ -135,7 +135,7 @@ namespace SA
                 {
                     states.Add(new ClipState
                     {
-                        Clip = clips[k], Layer = layer, Mode = options.Mode, Mask = options.Mask, Synced = synced,
+                        Clip = clips[k], Layer = layer, Mode = options.Mode, Mask = options.Mask, Synced = synced, Mirror = options.Mirror,
                         Wrap = synced ? Wrap.Loop : options.Wrap, Phase = synced ? groupPhase : 0f, Fade = 0f
                     });
                     pick = states.Length - 1;
@@ -170,7 +170,7 @@ namespace SA
             for (var i = 0; i < states.Length; i++)
             {
                 var state = states[i];
-                var match = state.Layer == layer && state.Clip.Is(clip) && state.Mode == options.Mode && state.Mask.Is(options.Mask) && state.Synced == synced;
+                var match = state.Layer == layer && state.Clip.Is(clip) && state.Mode == options.Mode && state.Mask.Is(options.Mask) && state.Synced == synced && state.Mirror == options.Mirror;
                 if (!match || (options.Restart && i < existing && !keep[i]))
                     continue;
                 if (keep[i] || state.FadeRate >= 0f)

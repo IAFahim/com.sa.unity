@@ -129,7 +129,7 @@ namespace SA.Editor
             var rigId = RigBuilder.RigId(root, skeleton);
             if (!TryGetBlobAssetReference(rigId, out BlobAssetReference<RigBlob> rig))
             {
-                rig = RigBuilder.BuildRig(skeleton, rigId);
+                rig = RigBuilder.BuildRig(skeleton, rigId, root);
                 AddBlobAssetWithCustomHash(ref rig, rigId);
             }
 
@@ -154,7 +154,7 @@ namespace SA.Editor
                             Debug.LogWarning($"SA: {authoring.name}: clip '{clip.name}' {note}", authoring);
                     AddBlobAssetWithCustomHash(ref asset, id);
                 }
-                clipAssets.Add(new ClipAsset { Value = asset, NameHash = RigBuilder.Hash(AnimationDiscovery.Name(authoring, clip, clips)), FootIK = authoring.UsesFootIK(clip) ? 1f : 0f });
+                clipAssets.Add(new ClipAsset { Value = asset, NameHash = RigBuilder.Hash(AnimationDiscovery.Name(authoring, clip, clips)), FootIK = authoring.UsesFootIK(clip) ? 1f : 0f, Mirror = authoring.IsMirrored(clip) });
             }
             var maskAssets = AddBuffer<MaskAsset>(entity);
             for (var m = -1; m < masks.Count; m++)

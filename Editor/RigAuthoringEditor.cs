@@ -62,11 +62,13 @@ namespace SA.Editor
                     bool footNext;
                     using (new EditorGUI.DisabledScope(!plant))
                         footNext = EditorGUILayout.ToggleLeft(new GUIContent("Foot IK", plant ? "Let the leg solver plant and roll the feet while this clip plays. Untick for flips, jumps and anything airborne." : "Turn on Plant feet on ground first."), foot, GUILayout.Width(70));
-                    if (next != value || renamed != name || footNext != foot)
+                    var mirror = rig.IsMirrored(clip);
+                    var mirrorNext = EditorGUILayout.ToggleLeft(new GUIContent("Mirror", "Play the clip reflected left to right, a right-hand stab as a left-hand one."), mirror, GUILayout.Width(60));
+                    if (next != value || renamed != name || footNext != foot || mirrorNext != mirror)
                     {
                         Undo.RecordObject(rig, "Change Clip Motion");
                         var index = rig.ClipOptions.FindIndex(c => c.Clip == clip);
-                        var option = new ClipSettings { Clip = clip, InPlace = next, Name = renamed, DisableFootIK = !footNext };
+                        var option = new ClipSettings { Clip = clip, InPlace = next, Name = renamed, DisableFootIK = !footNext, Mirror = mirrorNext };
                         if (index < 0)
                             rig.ClipOptions.Add(option);
                         else

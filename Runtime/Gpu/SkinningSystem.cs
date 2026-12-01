@@ -357,7 +357,8 @@ namespace SA
                                     var state = list[s];
                                     ref var clip = ref clips[i][state.Clip.Index].Value.Value;
                                     var mask = masks[i][state.Mask.Index].Value;
-                                    Motions[at.Motions++] = GpuFrame.Motion(ref clip, state, ClipSamples[clip.Id], MaskBases[mask.Value.Id]);
+                                    var mirror = Evaluation.Mirrored(clips[i].AsNativeArray().AsReadOnlySpan(), state);
+                                    Motions[at.Motions++] = GpuFrame.Motion(ref clip, state, ClipSamples[clip.Id], MaskBases[mask.Value.Id], mirror);
                                 }
                             var offsetBase = at.Offsets;
                             if (OffsetsLive(chunk, ref Frames, ref Transitions, i, boneCount))

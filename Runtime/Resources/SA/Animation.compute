@@ -3,9 +3,11 @@
 
 #include "Packages/com.sa.unity/Runtime/Shaders/Pose.hlsl"
 
-struct GpuBone { int Parent; float3 RestPosition; float4 RestRotation; float3 RestScale; };
+struct GpuBone { int Parent; float3 RestPosition; float4 RestRotation; float3 RestScale; int MirrorSource; float4 MirrorBefore; float4 MirrorAfter; };
 struct GpuInstance { uint BoneBase; uint BoneCount; uint PoseBase; uint MotionBase; uint MotionCount; uint OffsetBase; uint OffsetCount; };
-struct GpuMotion { uint SampleBase; uint FrameCount; uint Layer; uint Mode; uint MaskBase; float Frame; float Weight; uint Smooth; };
+struct GpuMotion { uint SampleBase; uint FrameCount; uint Layer; uint Mode; uint MaskBase; float Frame; float Weight; uint Flags; };
+#define MOTION_SMOOTH 1u
+#define MOTION_MIRROR 2u
 struct GpuSkin { uint SkinBoneBase; uint SkinBoneCount; Affine MeshFromRig; };
 struct GpuSkinBone { uint Bone; Affine Bindpose; };
 struct GpuSkinJob { uint Skin; uint PoseBase; uint OutputBase; };
@@ -34,9 +36,26 @@ BonePose SampleMotion(GpuMotion motion, uint boneCount, uint bone)
     BonePose a = _Samples[segment];
     BonePose b = _Samples[motion.SampleBase + next * boneCount + bone];
     float x = saturate(motion.Frame - first);
-    if (next > first && motion.Smooth != 0u)
+    if (next > first && (motion.Flags & MOTION_SMOOTH) != 0u)
         return HermitePose(a, b, _Tangents[segment], x);
     return LerpPose(a, b, x);
+}
+
+BonePose SampleBone(GpuMotion motion, GpuInstance instance, uint bone)
+{
+    GpuBone rig = _Bones[instance.BoneBase + bone];
+    if ((motion.Flags & MOTION_MIRROR) != 0u && rig.MirrorSource >= 0)
+        return MirrorPose(SampleMotion(motion, instance.BoneCount, (uint)rig.MirrorSource), rig.MirrorBefore, rig.MirrorAfter);
+    return SampleMotion(motion, instance.BoneCount, bone);
+}
+
+BonePose ReferenceBone(GpuMotion motion, GpuInstance instance, uint bone)
+{
+    GpuBone rig = _Bones[instance.BoneBase + bone];
+    uint reference = motion.SampleBase + motion.FrameCount * instance.BoneCount;
+    if ((motion.Flags & MOTION_MIRROR) != 0u && rig.MirrorSource >= 0)
+        return MirrorPose(_Samples[reference + (uint)rig.MirrorSource], rig.MirrorBefore, rig.MirrorAfter);
+    return _Samples[reference + bone];
 }
 
 bool NextLayer(GpuInstance instance, int after, out int layer)
@@ -74,7 +93,7 @@ BonePose EvaluateBone(GpuInstance instance, uint bone)
             float weight = motion.Weight * _Masks[motion.MaskBase + bone];
             if ((int)motion.Layer != layer || motion.Mode != 0u || weight <= 0)
                 continue;
-            BonePose sample = SampleMotion(motion, instance.BoneCount, bone);
+            BonePose sample = SampleBone(motion, instance, bone);
             float4 anchor = total > 0 ? rotation : sample.Rotation;
             position += weight * sample.Position;
             rotation += weight * AlignRotation(sample.Rotation, anchor);
@@ -95,8 +114,7 @@ BonePose EvaluateBone(GpuInstance instance, uint bone)
             float weight = motion.Weight * _Masks[motion.MaskBase + bone];
             if ((int)motion.Layer != layer || motion.Mode != 1u || weight <= 0)
                 continue;
-            BonePose reference = _Samples[motion.SampleBase + motion.FrameCount * instance.BoneCount + bone];
-            pose = AccumulatePose(pose, DeltaPose(SampleMotion(motion, instance.BoneCount, bone), reference), weight);
+            pose = AccumulatePose(pose, DeltaPose(SampleBone(motion, instance, bone), ReferenceBone(motion, instance, bone)), weight);
         }
     }
     return pose;
