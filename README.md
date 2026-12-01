@@ -79,7 +79,7 @@ Both engines skin through the same vertex function.
 Transitions without transition clips
 ------------------------------------
 
-Tick `Inertialize` on a `RigAuthoring`. The rig then carries a `TransitionIntent` buffer (one entry per layer that has asked for a transition). A CPU rig adds one `BoneTransition` per bone (about 212 bytes each). A GPU rig adds one `GpuBoneTransition` per bone (about 330 bytes each) and the clip states of its last two frames; a Burst job computes each bone's decaying offset and the compute kernel adds it to the evaluated pose, so a switching character stays on the GPU.
+Tick `Inertialize` on a `RigAuthoring`. The rig then carries a `TransitionIntent` buffer (one entry per layer that has asked for a transition). A CPU rig adds one `BoneTransition` per bone (about 212 bytes each). A GPU rig adds one `GpuBoneTransition` per bone (about 330 bytes each) and the clip states of its last two frames; a Burst job computes each bone's decaying offset just before skinning, and the compute kernel adds it to the evaluated pose, so a switching character stays on the GPU. Because the offset is computed from the clip states about to be drawn, a request made anywhere before rendering, even after the simulation group, is smoothed on the frame it first shows.
 
 ```csharp
 TransitionPlayback.Play(ref states, ref intents, key: 7, Names.Clip(assets, "Run"), seconds: 0.3f, PlayOptions.Default);

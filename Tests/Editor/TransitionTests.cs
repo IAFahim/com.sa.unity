@@ -261,6 +261,57 @@ namespace SA.Tests
         }
 
         [Test]
+        public void AGpuRequestMadeAfterTheSimulationGroupIsSmoothedTheFrameItIsDrawn()
+        {
+            using var rig = TestRigs.Build();
+            using var world = new World("SA.Transition.GpuOrder");
+            DefaultWorldInitialization.AddSystemsToRootLevelSystemGroups(world, new[] { typeof(AnimationSystemGroup), typeof(PlaybackSystem), typeof(GpuTransitionSystem) });
+            var simulation = world.GetExistingSystemManaged<SimulationSystemGroup>();
+            var presentation = world.GetExistingSystemManaged<PresentationSystemGroup>();
+            var manager = world.EntityManager;
+            var gpu = GpuRig(manager, rig);
+            var time = 0.0;
+            void Simulate()
+            {
+                time += Frame;
+                world.SetTime(new TimeData(time, Frame));
+                simulation.Update();
+                manager.CompleteAllTrackedJobs();
+            }
+
+            void Present()
+            {
+                presentation.Update();
+                manager.CompleteAllTrackedJobs();
+            }
+
+            void Request(uint key, int clip)
+            {
+                var states = manager.GetBuffer<ClipState>(gpu);
+                var intents = manager.GetBuffer<TransitionIntent>(gpu);
+                TransitionPlayback.Play(ref states, ref intents, key, TestRigs.Clip(rig, clip), 0.5f, PlayOptions.Default);
+            }
+
+            Request(1u, 0);
+            for (var i = 0; i < 9; i++)
+            {
+                Simulate();
+                Present();
+            }
+            var earlier = GpuOutput(manager, rig, gpu, 1);
+            Simulate();
+            Present();
+            var before = GpuOutput(manager, rig, gpu, 1);
+            Simulate();
+            Request(2u, 1);
+            var raw = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(gpu)), 1);
+            Present();
+            var drawn = GpuOutput(manager, rig, gpu, 1);
+            Assert.Greater(TestRigs.Distance(before, raw), 0.1f, "without inertialization the switch would pop");
+            Assert.Less(TestRigs.Distance(before, drawn), TestRigs.Distance(earlier, before) + 0.01f, $"before {Show(before)} drawn {Show(drawn)} raw {Show(raw)}");
+        }
+
+        [Test]
         public void CpuSystemWritesBonePosesForRigsWithoutTransitions()
         {
             using var rig = TestRigs.Build();

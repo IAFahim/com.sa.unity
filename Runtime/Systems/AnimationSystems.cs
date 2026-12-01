@@ -120,8 +120,8 @@ namespace SA
         }
     }
 
-    [UpdateInGroup(typeof(AnimationSystemGroup))]
-    [UpdateAfter(typeof(PlaybackSystem))]
+    [UpdateInGroup(typeof(PresentationSystemGroup))]
+    [UpdateBefore(typeof(SkinningSystem))]
     public partial struct GpuTransitionSystem : ISystem
     {
         [BurstCompile]
