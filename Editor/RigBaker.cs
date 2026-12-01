@@ -137,18 +137,20 @@ namespace SA.Editor
             AddComponent(entity, new Rig { Value = rig });
             var clipAssets = AddBuffer<ClipAsset>(entity);
             var humanoid = animator != null && animator.avatar != null && animator.avatar.isHuman;
+            var footIKClips = AnimationDiscovery.FootIKClips(authoring);
             foreach (var clip in clips)
             {
                 var inPlace = authoring.IsInPlace(clip);
+                var footIK = authoring.AppliesFootIK(clip, footIKClips.Contains(clip));
                 var sampleRate = RigBuilder.ResolveSampleRate(clip, authoring.SampleRate);
-                var id = RigBuilder.ClipKey(root, clip, sampleRate, rigId, inPlace, authoring.MotionBone);
+                var id = RigBuilder.ClipKey(root, clip, sampleRate, rigId, inPlace, authoring.MotionBone, footIK);
                 var fit = ClipCompatibility.Of(clip.isHumanMotion, humanoid);
                 if (fit != ClipFit.Fits)
                     Debug.LogWarning($"SA: {authoring.name}: clip '{clip.name}' {ClipCompatibility.Advice(fit)}", authoring);
                 if (!TryGetBlobAssetReference(id, out BlobAssetReference<Clip> asset))
                 {
                     var notes = fit == ClipFit.Fits ? new List<string>() : null;
-                    asset = RigBuilder.BuildClip(root, skeleton, clip, sampleRate, rigId, id, inPlace, authoring.MotionBone, notes);
+                    asset = RigBuilder.BuildClip(root, skeleton, clip, sampleRate, rigId, id, inPlace, authoring.MotionBone, notes, footIK);
                     if (notes != null)
                         foreach (var note in notes)
                             Debug.LogWarning($"SA: {authoring.name}: clip '{clip.name}' {note}", authoring);

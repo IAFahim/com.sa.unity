@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEngine;
 
 namespace SA.Editor
@@ -57,6 +58,64 @@ namespace SA.Editor
             foreach (var clip in referenced)
                 Add(clip, result, names);
             return result;
+        }
+
+        public static HashSet<AnimationClip> FootIKClips(RigAuthoring rig)
+        {
+            var result = new HashSet<AnimationClip>();
+            if (rig.DiscoverClips)
+                foreach (var animator in rig.GetComponentsInChildren<Animator>(true))
+                    FootIKClips(animator.runtimeAnimatorController, result);
+            foreach (var source in rig.AnimationLibraries)
+                if (source is RuntimeAnimatorController controller)
+                    FootIKClips(controller, result);
+                else if (source is GameObject model)
+                    foreach (var animator in model.GetComponentsInChildren<Animator>(true))
+                        FootIKClips(animator.runtimeAnimatorController, result);
+            return result;
+        }
+
+        public static void FootIKClips(RuntimeAnimatorController source, HashSet<AnimationClip> result)
+        {
+            var overrides = new Dictionary<AnimationClip, AnimationClip>();
+            var pairs = new List<KeyValuePair<AnimationClip, AnimationClip>>();
+            for (var depth = 0; source is AnimatorOverrideController layered && depth < 16; depth++)
+            {
+                layered.GetOverrides(pairs);
+                foreach (var pair in pairs)
+                    if (pair.Key != null && pair.Value != null)
+                        overrides.TryAdd(pair.Key, pair.Value);
+                source = layered.runtimeAnimatorController;
+            }
+            if (source is not AnimatorController controller)
+                return;
+            var layers = controller.layers;
+            foreach (var layer in layers)
+            {
+                var synced = layer.syncedLayerIndex >= 0 && layer.syncedLayerIndex < layers.Length;
+                var machine = synced ? layers[layer.syncedLayerIndex].stateMachine : layer.stateMachine;
+                FootIKStates(machine, synced ? layer : null, overrides, result);
+            }
+        }
+
+        static void FootIKStates(AnimatorStateMachine machine, AnimatorControllerLayer synced, Dictionary<AnimationClip, AnimationClip> overrides, HashSet<AnimationClip> result)
+        {
+            if (machine == null)
+                return;
+            foreach (var child in machine.states)
+                if (child.state != null && child.state.iKOnFeet)
+                    FootIKMotion(synced != null ? synced.GetOverrideMotion(child.state) : child.state.motion, overrides, result);
+            foreach (var child in machine.stateMachines)
+                FootIKStates(child.stateMachine, synced, overrides, result);
+        }
+
+        static void FootIKMotion(UnityEngine.Motion motion, Dictionary<AnimationClip, AnimationClip> overrides, HashSet<AnimationClip> result)
+        {
+            if (motion is AnimationClip clip)
+                result.Add(overrides.TryGetValue(clip, out var replaced) ? replaced : clip);
+            else if (motion is BlendTree tree)
+                foreach (var child in tree.children)
+                    FootIKMotion(child.motion, overrides, result);
         }
 
         static void Add(AnimationClip clip, List<AnimationClip> result, HashSet<string> names)

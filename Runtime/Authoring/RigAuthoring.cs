@@ -12,6 +12,8 @@ namespace SA
         public string Name;
         public bool InPlace;
         public bool DisableFootIK;
+        [Tooltip("Unity's Foot IK tick: the feet of a humanoid clip reach the foot goals stored in the clip, as an Animator state with Foot IK ticked plays it. A clip without settings here takes the tick from the controller states that play it.")]
+        public bool ApplyFootIK;
         [Tooltip("Play this clip reflected left to right, a right-hand stab as a left-hand one. PlayOptions.WithMirror flips it at runtime.")]
         public bool Mirror;
     }
@@ -50,6 +52,14 @@ namespace SA
                 if (option.Clip == clip)
                     return !option.DisableFootIK;
             return true;
+        }
+
+        public bool AppliesFootIK(AnimationClip clip, bool controllerTick)
+        {
+            foreach (var option in ClipOptions)
+                if (option.Clip == clip)
+                    return option.ApplyFootIK;
+            return controllerTick;
         }
 
         public bool IsMirrored(AnimationClip clip)

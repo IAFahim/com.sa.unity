@@ -1073,6 +1073,88 @@ namespace SA.Tests
             }
         }
 
+        [Test]
+        public void FootIKBakeMatchesAnAnimatorStateWithFootIKTicked()
+        {
+            var rig = HumanoidRig(0.5f, out var avatar);
+            var animator = rig.GetComponent<Animator>();
+            animator.applyRootMotion = false;
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            var clip = MuscleClip("Stride", 1f,
+                ("Left Upper Leg Front-Back", t => 0.5f * Mathf.Sin(2f * Mathf.PI * t)),
+                ("Right Upper Leg Front-Back", t => -0.5f * Mathf.Sin(2f * Mathf.PI * t)),
+                ("Left Lower Leg Stretch", t => 0.4f * Mathf.Cos(2f * Mathf.PI * t)),
+                ("LeftFootT.x", _ => 0.08f), ("LeftFootT.y", t => 0.12f + 0.05f * t), ("LeftFootT.z", t => 0.25f * t),
+                ("LeftFootQ.w", _ => 1f),
+                ("RightFootT.x", _ => -0.08f), ("RightFootT.y", _ => 0.1f), ("RightFootT.z", t => -0.2f * t),
+                ("RightFootQ.w", _ => 1f));
+            var controller = new UnityEditor.Animations.AnimatorController { hideFlags = HideFlags.HideAndDontSave };
+            controller.AddLayer("Base");
+            var state = controller.layers[0].stateMachine.AddState("Stride");
+            state.motion = clip;
+            state.iKOnFeet = true;
+            var legs = new[] { "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot" };
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(rig.transform, new[] { clip }, new SkinAuthoring[0], errors);
+            var rigId = RigBuilder.RigId(rig.transform, skeleton);
+            var ik = RigBuilder.BuildClip(rig.transform, skeleton, clip, 0f, rigId, RigBuilder.ClipKey(rig.transform, clip, 0f, rigId, footIK: true), footIK: true);
+            var mode = false;
+            try
+            {
+                Assert.IsEmpty(errors);
+                var discovered = new HashSet<AnimationClip>();
+                AnimationDiscovery.FootIKClips(controller, discovered);
+                Assert.IsTrue(discovered.Contains(clip), "the ticked state should hand its clip the Foot IK tick");
+                Assert.AreNotEqual(RigBuilder.ClipKey(rig.transform, clip, 0f, rigId), RigBuilder.ClipKey(rig.transform, clip, 0f, rigId, footIK: true));
+                AnimationMode.StartAnimationMode();
+                mode = true;
+                animator.runtimeAnimatorController = controller;
+                animator.Rebind();
+                ref var value = ref ik.Value;
+                var count = skeleton.Count;
+                var last = value.FrameCount - 1;
+                var bones = Array.ConvertAll(legs, name => FindDeep(rig.transform, Prefix + name));
+                var solved = new UnityEngine.Quaternion[bones.Length];
+                var worst = 0f;
+                var change = 0f;
+                for (var f = 0; f <= last; f++)
+                {
+                    animator.Play("Stride", 0, (float)f / last);
+                    animator.Update(0f);
+                    for (var i = 0; i < bones.Length; i++)
+                        solved[i] = bones[i].localRotation;
+                    clip.SampleAnimation(rig, clip.length * f / last);
+                    for (var i = 0; i < bones.Length; i++)
+                    {
+                        var a = value.Samples[f * count + skeleton.IndexOf(bones[i])].Rotation.value;
+                        var baked = new UnityEngine.Quaternion(a.x, a.y, a.z, a.w);
+                        worst = Mathf.Max(worst, UnityEngine.Quaternion.Angle(solved[i], baked));
+                        change = Mathf.Max(change, UnityEngine.Quaternion.Angle(bones[i].localRotation, baked));
+                    }
+                }
+                Assert.Greater(change, 1f, "the foot goals should bend the legs away from the plain clip");
+                Assert.Less(worst, 0.05f, "the Foot IK bake should match the Animator");
+            }
+            finally
+            {
+                if (mode)
+                    AnimationMode.StopAnimationMode();
+                ik.Dispose();
+                UnityEngine.Object.DestroyImmediate(controller);
+                UnityEngine.Object.DestroyImmediate(clip);
+                UnityEngine.Object.DestroyImmediate(rig);
+                UnityEngine.Object.DestroyImmediate(avatar);
+            }
+        }
+
+        static Transform FindDeep(Transform parent, string name)
+        {
+            foreach (var t in parent.GetComponentsInChildren<Transform>(true))
+                if (t.name == name)
+                    return t;
+            return null;
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void APropOnTheHumanoidRootFollowsTheAnimatorsRootMotionSetting(bool applyRootMotion)

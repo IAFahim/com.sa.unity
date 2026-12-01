@@ -169,7 +169,7 @@ namespace SA.Editor
             return new Hash128(hasher.DigestHash128());
         }
 
-        public static unsafe Hash128 ClipKey(Transform root, AnimationClip clip, float sampleRate, Hash128 rigId, bool inPlace = false, Transform motionBone = null)
+        public static unsafe Hash128 ClipKey(Transform root, AnimationClip clip, float sampleRate, Hash128 rigId, bool inPlace = false, Transform motionBone = null, bool footIK = false)
         {
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
@@ -182,6 +182,8 @@ namespace SA.Editor
             if (inPlace)
                 Feed(ref hasher, motionBone != null ? AnimationUtility.CalculateTransformPath(motionBone, root) : "auto");
             FeedClip(ref hasher, clip);
+            if (footIK && clip != null && clip.isHumanMotion)
+                Feed(ref hasher, "SA.FootIK");
             var settings = AnimationUtility.GetAnimationClipSettings(clip);
             var referenceTime = settings.additiveReferencePoseTime;
             var hasReference = settings.hasAdditiveReferencePose;
@@ -323,7 +325,7 @@ namespace SA.Editor
             return table;
         }
 
-        public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null)
+        public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
         {
             var adaptive = !(sampleRate > 0f && float.IsFinite(sampleRate));
             var rate = ResolveSampleRate(clip, sampleRate);
@@ -331,7 +333,7 @@ namespace SA.Editor
             {
                 var attemptNotes = notes != null ? new List<string>() : null;
                 var measure = adaptive && factor < MaxRateFactor;
-                var baked = BuildClipAt(root, skeleton, clip, rate * factor, rigId, id, inPlace, motionBone, attemptNotes, measure, out var gap);
+                var baked = BuildClipAt(root, skeleton, clip, rate * factor, rigId, id, inPlace, motionBone, attemptNotes, footIK, measure, out var gap);
                 if (!measure || gap <= 1f)
                 {
                     if (attemptNotes != null)
@@ -342,7 +344,7 @@ namespace SA.Editor
             }
         }
 
-        static BlobAssetReference<Clip> BuildClipAt(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace, Transform motionBone, List<string> notes, bool measure, out float gap)
+        static BlobAssetReference<Clip> BuildClipAt(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace, Transform motionBone, List<string> notes, bool footIK, bool measure, out float gap)
         {
             gap = 0f;
             sampleRate = ResolveSampleRate(clip, sampleRate);
@@ -398,11 +400,14 @@ namespace SA.Editor
                 }
                 var rotationCurves = RotationCurves.Find(clip, sampleTarget.transform, mapped, top);
                 var carries = Carriers(clip, sampleTarget.transform, mapped, top);
+                using var goals = footIK ? FootGoals.Create(animationRoot, clip) : null;
 
                 void Capture(float time, BonePose[] output, int start)
                 {
+                    goals?.Evaluate(time);
                     Restore(all, rest);
                     clip.SampleAnimation(sampleTarget, time);
+                    goals?.Apply();
                     var lift = Vector3.Dot(sampleTarget.transform.position, up) - restHeight;
                     for (var b = 0; b < boneCount; b++)
                     {

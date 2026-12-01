@@ -48,6 +48,7 @@ namespace SA.Editor
             if (misfits.Count > 0)
                 EditorGUILayout.HelpBox(misfits.Count + " of these animations cannot move this character: '" + misfits[0].name + "' " + ClipCompatibility.Advice(ClipCompatibility.Of(misfits[0].isHumanMotion, humanoid)), MessageType.Warning);
             animations = EditorGUILayout.Foldout(animations, "Resolved animations (" + clips.Count + ")", true);
+            var footIKClips = animations ? AnimationDiscovery.FootIKClips(rig) : null;
             if (animations)
                 foreach (var clip in clips)
                 {
@@ -58,17 +59,21 @@ namespace SA.Editor
                     var renamed = EditorGUILayout.TextField(name);
                     var value = rig.IsInPlace(clip);
                     var next = EditorGUILayout.ToggleLeft("In place", value, GUILayout.Width(75));
+                    var goals = rig.AppliesFootIK(clip, footIKClips.Contains(clip));
+                    bool goalsNext;
+                    using (new EditorGUI.DisabledScope(!humanoid || !clip.isHumanMotion))
+                        goalsNext = EditorGUILayout.ToggleLeft(new GUIContent("Foot IK", "Unity's Foot IK tick: the feet reach the foot goals stored in this humanoid clip, as an Animator state with Foot IK ticked plays it. Starts from the tick in the controller."), goals, GUILayout.Width(70));
                     var foot = rig.UsesFootIK(clip);
                     bool footNext;
                     using (new EditorGUI.DisabledScope(!plant))
-                        footNext = EditorGUILayout.ToggleLeft(new GUIContent("Foot IK", plant ? "Let the leg solver plant and roll the feet while this clip plays. Untick for flips, jumps and anything airborne." : "Turn on Plant feet on ground first."), foot, GUILayout.Width(70));
+                        footNext = EditorGUILayout.ToggleLeft(new GUIContent("Plant", plant ? "Let the leg solver plant and roll the feet on the ground while this clip plays. Untick for flips, jumps and anything airborne." : "Turn on Plant feet on ground first."), foot, GUILayout.Width(55));
                     var mirror = rig.IsMirrored(clip);
                     var mirrorNext = EditorGUILayout.ToggleLeft(new GUIContent("Mirror", "Play the clip reflected left to right, a right-hand stab as a left-hand one."), mirror, GUILayout.Width(60));
-                    if (next != value || renamed != name || footNext != foot || mirrorNext != mirror)
+                    if (next != value || renamed != name || goalsNext != goals || footNext != foot || mirrorNext != mirror)
                     {
                         Undo.RecordObject(rig, "Change Clip Motion");
                         var index = rig.ClipOptions.FindIndex(c => c.Clip == clip);
-                        var option = new ClipSettings { Clip = clip, InPlace = next, Name = renamed, DisableFootIK = !footNext, Mirror = mirrorNext };
+                        var option = new ClipSettings { Clip = clip, InPlace = next, Name = renamed, ApplyFootIK = goalsNext, DisableFootIK = !footNext, Mirror = mirrorNext };
                         if (index < 0)
                             rig.ClipOptions.Add(option);
                         else
