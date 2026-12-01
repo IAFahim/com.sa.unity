@@ -23,6 +23,11 @@ namespace SA
 
         public static BonePose Step(ref BoneTransition bone, in BonePose destination, bool begin, float seconds, float elapsed, float deltaTime)
         {
+            if (!begin && elapsed >= seconds)
+            {
+                Observe(ref bone, destination, deltaTime);
+                return destination;
+            }
             var target = ToMotion(destination);
             if (begin)
                 bone.Offset = PoseTransition.Create(bone.History, target, seconds);

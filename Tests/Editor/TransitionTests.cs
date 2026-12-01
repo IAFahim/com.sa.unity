@@ -234,5 +234,58 @@ namespace SA.Tests
             Assert.Less(TestRigs.Distance(landed, expected), 1e-4f, $"landed {Show(landed)} expected {Show(expected)}");
             Assert.IsFalse(manager.GetComponentData<TransitionIntent>(owner).Pending);
         }
+
+        [Test]
+        public void CpuBlendFollowsTheCharacterTimeScale()
+        {
+            using var rig = TestRigs.Build();
+            using var world = new World("SA.Transition.TimeScale");
+            var manager = world.EntityManager;
+            var (owner, child) = CpuRig(manager, rig, true);
+            manager.SetComponentData(owner, new TimeScale { Value = 0.5f });
+            var playback = world.GetOrCreateSystem<PlaybackSystem>();
+            var pose = world.GetOrCreateSystem<CpuPoseSystem>();
+            var time = 0.0;
+            void Tick()
+            {
+                time += Frame;
+                world.SetTime(new TimeData(time, Frame));
+                playback.Update(world.Unmanaged);
+                pose.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+            }
+
+            void Request(uint key, int clip)
+            {
+                var states = manager.GetBuffer<ClipState>(owner);
+                var intent = manager.GetComponentData<TransitionIntent>(owner);
+                TransitionPlayback.Play(ref states, ref intent, key, TestRigs.Clip(rig, clip), 0.5f, PlayOptions.Default);
+                manager.SetComponentData(owner, intent);
+            }
+
+            Request(1u, 0);
+            for (var i = 0; i < 10; i++)
+                Tick();
+            Request(2u, 1);
+            var ticks = (int)math.round(0.5f / Frame);
+            for (var i = 0; i < ticks; i++)
+                Tick();
+            Assert.AreEqual(0.25f, manager.GetComponentData<TransitionIntent>(owner).Elapsed, 1e-3f, "half speed advances the blend by half the frame time");
+            var midway = Read(manager.GetComponentData<LocalTransform>(child));
+            var raw = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), 1);
+            Assert.Greater(TestRigs.Distance(midway, raw), 1e-3f, "the blend must still be running after half its real-time length");
+
+            manager.SetComponentData(owner, new TimeScale { Value = 0f });
+            var paused = manager.GetComponentData<TransitionIntent>(owner).Elapsed;
+            Tick();
+            Assert.AreEqual(paused, manager.GetComponentData<TransitionIntent>(owner).Elapsed, "a paused character holds its blend");
+
+            manager.SetComponentData(owner, new TimeScale { Value = 0.5f });
+            for (var i = 0; i < ticks + 2; i++)
+                Tick();
+            var landed = Read(manager.GetComponentData<LocalTransform>(child));
+            var expected = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), 1);
+            Assert.Less(TestRigs.Distance(landed, expected), 1e-4f, $"landed {Show(landed)} expected {Show(expected)}");
+        }
     }
 }
