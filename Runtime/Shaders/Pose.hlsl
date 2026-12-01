@@ -37,6 +37,15 @@ float4 MulRotation(float4 a, float4 b)
     return float4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
 }
 
+BonePose OffsetPose(BonePose pose, BonePose offset)
+{
+    BonePose result;
+    result.Position = pose.Position + offset.Position;
+    result.Rotation = NormalizeRotation(MulRotation(offset.Rotation, pose.Rotation));
+    result.Scale = all(pose.Scale > 0.0) ? pose.Scale * offset.Scale : pose.Scale;
+    return result;
+}
+
 float4 ConjugateRotation(float4 q)
 {
     return float4(-q.xyz, q.w);

@@ -4,7 +4,7 @@
 #include "Packages/com.sa.unity/Runtime/Shaders/Pose.hlsl"
 
 struct GpuBone { int Parent; float3 RestPosition; float4 RestRotation; float3 RestScale; };
-struct GpuInstance { uint BoneBase; uint BoneCount; uint PoseBase; uint MotionBase; uint MotionCount; };
+struct GpuInstance { uint BoneBase; uint BoneCount; uint PoseBase; uint MotionBase; uint MotionCount; uint OffsetBase; uint OffsetCount; };
 struct GpuMotion { uint SampleBase; uint FrameCount; uint Layer; uint Mode; uint MaskBase; float Frame; float Weight; uint Smooth; };
 struct GpuSkin { uint SkinBoneBase; uint SkinBoneCount; Affine MeshFromRig; };
 struct GpuSkinBone { uint Bone; Affine Bindpose; };
@@ -19,6 +19,7 @@ StructuredBuffer<GpuMotion> _Motions;
 StructuredBuffer<GpuSkin> _Skins;
 StructuredBuffer<GpuSkinBone> _SkinBones;
 StructuredBuffer<GpuSkinJob> _SkinJobs;
+StructuredBuffer<BonePose> _Offsets;
 RWStructuredBuffer<Affine> _Poses;
 RWStructuredBuffer<Affine> _SkinMatrices;
 uint _InstanceCount;
@@ -109,7 +110,10 @@ void EvaluatePose(uint3 id : SV_DispatchThreadID)
     GpuInstance instance = _Instances[id.x];
     for (uint bone = 0; bone < instance.BoneCount; bone++)
     {
-        Affine local = AffineFromPose(EvaluateBone(instance, bone));
+        BonePose pose = EvaluateBone(instance, bone);
+        if (bone < instance.OffsetCount)
+            pose = OffsetPose(pose, _Offsets[instance.OffsetBase + bone]);
+        Affine local = AffineFromPose(pose);
         int parent = _Bones[instance.BoneBase + bone].Parent;
         if (parent >= 0)
             local = MulAffine(_Poses[instance.PoseBase + (uint)parent], local);

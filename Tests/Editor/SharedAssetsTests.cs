@@ -350,7 +350,7 @@ namespace SA.Tests
             using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
             using var skinJobs = new NativeArray<GpuSkinJob>(0, Allocator.Temp);
             Assert.AreEqual(motions[0].SampleBase, motions[1].SampleBase);
-            pipeline.Execute(instances, motions, cpuPoses, 4, skinJobs, 1);
+            pipeline.Execute(instances, motions, cpuPoses, 4, skinJobs, 1, default);
             var result = new float4x4[4];
             pipeline.Poses.Buffer.GetData(result);
             var aRoot = PoseAlgebra.Affine(Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(first), 0));

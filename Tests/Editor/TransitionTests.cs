@@ -168,6 +168,98 @@ namespace SA.Tests
             return (owner, child);
         }
 
+        static Entity GpuRig(EntityManager manager, TestRig rig)
+        {
+            var owner = manager.CreateEntity(typeof(Rig), typeof(TimeScale), typeof(ClipState), typeof(TransitionIntent), typeof(RecentClipState), typeof(RecentFrames));
+            rig.Attach(manager, owner);
+            manager.SetComponentData(owner, new Rig { Value = rig.Skeleton });
+            manager.SetComponentData(owner, new TimeScale { Value = 1f });
+            manager.AddBuffer<GpuBoneTransition>(owner).Resize(2, NativeArrayOptions.ClearMemory);
+            return owner;
+        }
+
+        static BonePose GpuOutput(EntityManager manager, TestRig rig, Entity owner, int bone)
+        {
+            var raw = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), bone);
+            var live = (manager.GetComponentData<RecentFrames>(owner).Offsets & RecentFrames.Added) != 0;
+            return live ? PoseAlgebra.Offset(raw, manager.GetBuffer<GpuBoneTransition>(owner)[bone].Added) : raw;
+        }
+
+        [Test]
+        public void GpuTransitionsMatchTheCpuPathFrameByFrame()
+        {
+            using var rig = TestRigs.Build();
+            using var world = new World("SA.Transition.Gpu");
+            var manager = world.EntityManager;
+            var (cpu, child) = CpuRig(manager, rig, true);
+            var root = manager.GetBuffer<BoneEntity>(cpu)[0].Value;
+            var gpu = GpuRig(manager, rig);
+            var playback = world.GetOrCreateSystem<PlaybackSystem>();
+            var cpuPose = world.GetOrCreateSystem<CpuPoseSystem>();
+            var gpuTransitions = world.GetOrCreateSystem<GpuTransitionSystem>();
+            var time = 0.0;
+            var frames = 0;
+            var smoothed = 0;
+            void Tick()
+            {
+                time += Frame;
+                world.SetTime(new TimeData(time, Frame));
+                playback.Update(world.Unmanaged);
+                cpuPose.Update(world.Unmanaged);
+                gpuTransitions.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+                frames++;
+                if ((manager.GetComponentData<RecentFrames>(gpu).Offsets & RecentFrames.Added) != 0)
+                    smoothed++;
+                var bones = new[] { root, child };
+                for (var b = 0; b < bones.Length; b++)
+                {
+                    var expected = Read(manager.GetComponentData<LocalTransform>(bones[b]));
+                    var actual = GpuOutput(manager, rig, gpu, b);
+                    Assert.Less(TestRigs.Distance(expected, actual), 1e-4f, $"frame {frames} bone {b}: cpu {Show(expected)} gpu {Show(actual)}");
+                }
+            }
+
+            void Request(uint key, int clip, in PlayOptions options)
+            {
+                foreach (var owner in new[] { cpu, gpu })
+                {
+                    var states = manager.GetBuffer<ClipState>(owner);
+                    var intents = manager.GetBuffer<TransitionIntent>(owner);
+                    TransitionPlayback.Play(ref states, ref intents, key, TestRigs.Clip(rig, clip), 0.5f, options);
+                }
+            }
+
+            void Scale(float value)
+            {
+                manager.SetComponentData(cpu, new TimeScale { Value = value });
+                manager.SetComponentData(gpu, new TimeScale { Value = value });
+            }
+
+            Request(1u, 0, PlayOptions.Default);
+            for (var i = 0; i < 10; i++)
+                Tick();
+            Request(2u, 1, PlayOptions.Default);
+            for (var i = 0; i < 6; i++)
+                Tick();
+            Request(3u, 0, PlayOptions.Default);
+            for (var i = 0; i < 4; i++)
+                Tick();
+            Request(4u, 1, PlayOptions.Default.WithLayer(1).WithMask(TestRigs.Mask(rig, 1)));
+            for (var i = 0; i < 5; i++)
+                Tick();
+            Scale(0f);
+            Tick();
+            Request(5u, 1, PlayOptions.Default);
+            for (var i = 0; i < 3; i++)
+                Tick();
+            Scale(0.5f);
+            for (var i = 0; i < 80; i++)
+                Tick();
+            Assert.Greater(smoothed, 20, "the switches were smoothed");
+            Assert.AreEqual(0, manager.GetComponentData<RecentFrames>(gpu).Offsets & RecentFrames.Added, "every blend finished");
+        }
+
         [Test]
         public void CpuSystemWritesBonePosesForRigsWithoutTransitions()
         {

@@ -19,7 +19,7 @@ namespace SA
 
     internal struct GpuInstance
     {
-        public uint BoneBase, BoneCount, PoseBase, MotionBase, MotionCount;
+        public uint BoneBase, BoneCount, PoseBase, MotionBase, MotionCount, OffsetBase, OffsetCount;
     }
 
     internal struct GpuMotion
@@ -232,6 +232,7 @@ namespace SA
         static readonly int SkinsId = Shader.PropertyToID("_Skins");
         static readonly int SkinBonesId = Shader.PropertyToID("_SkinBones");
         static readonly int SkinJobsId = Shader.PropertyToID("_SkinJobs");
+        static readonly int OffsetsId = Shader.PropertyToID("_Offsets");
         static readonly int PosesId = Shader.PropertyToID("_Poses");
         static readonly int SkinMatricesId = Shader.PropertyToID("_SkinMatrices");
         static readonly int InstanceCountId = Shader.PropertyToID("_InstanceCount");
@@ -244,6 +245,7 @@ namespace SA
         public readonly GpuArray<GpuMotion> Motions = new GpuArray<GpuMotion>();
         public readonly GpuArray<float4x4> Poses = new GpuArray<float4x4>();
         public readonly GpuArray<GpuSkinJob> SkinJobs = new GpuArray<GpuSkinJob>();
+        public readonly GpuArray<BonePose> Offsets = new GpuArray<BonePose>();
         public readonly GpuArray<float4x4> SkinMatrices = new GpuArray<float4x4>();
         readonly CommandBuffer commands = new CommandBuffer { name = "SA" };
         readonly ComputeShader shader = Resources.Load<ComputeShader>("SA/Animation");
@@ -256,7 +258,7 @@ namespace SA
             skinKernel = shader.FindKernel("Skin");
         }
 
-        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount)
+        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets)
         {
             commands.Clear();
             Registry.Sync(commands);
@@ -264,11 +266,13 @@ namespace SA
             Motions.Reserve(motions.Length);
             Poses.Reserve(gpuPoseCount + cpuPoses.Length);
             SkinJobs.Reserve(skinJobs.Length);
+            Offsets.Reserve(offsets.Length);
             SkinMatrices.Reserve(skinMatrixCount);
             Instances.Write(commands, instances, 0, instances.Length);
             Motions.Write(commands, motions, 0, motions.Length);
             Poses.Write(commands, cpuPoses, gpuPoseCount, cpuPoses.Length);
             SkinJobs.Write(commands, skinJobs, 0, skinJobs.Length);
+            Offsets.Write(commands, offsets, 0, offsets.Length);
             commands.BeginSample("SA.GPU");
             if (instances.Length > 0)
             {
@@ -278,6 +282,7 @@ namespace SA
                 Bind(evaluateKernel, MasksId, Registry.MaskBuffer.Buffer);
                 Bind(evaluateKernel, InstancesId, Instances.Buffer);
                 Bind(evaluateKernel, MotionsId, Motions.Buffer);
+                Bind(evaluateKernel, OffsetsId, Offsets.Buffer);
                 Bind(evaluateKernel, PosesId, Poses.Buffer);
                 commands.SetComputeIntParam(shader, InstanceCountId, instances.Length);
                 commands.DispatchCompute(shader, evaluateKernel, (instances.Length + 63) / 64, 1, 1);
@@ -307,6 +312,7 @@ namespace SA
             Motions.Dispose();
             Poses.Dispose();
             SkinJobs.Dispose();
+            Offsets.Dispose();
             SkinMatrices.Dispose();
             commands.Release();
         }

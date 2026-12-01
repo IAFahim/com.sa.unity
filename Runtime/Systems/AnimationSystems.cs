@@ -1,3 +1,4 @@
+using SA.Motion.Inertialization;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -115,6 +116,88 @@ namespace SA
                     BoneWrite.Apply(entity, pose, ref Transforms, ref PostTransforms);
                 }
                 Inertial.Consume(ref intents);
+            }
+        }
+    }
+
+    [UpdateInGroup(typeof(AnimationSystemGroup))]
+    [UpdateAfter(typeof(PlaybackSystem))]
+    public partial struct GpuTransitionSystem : ISystem
+    {
+        [BurstCompile]
+        public void OnUpdate(ref SystemState state) =>
+            state.Dependency = new TransitionJob { DeltaTime = SystemAPI.Time.DeltaTime }.ScheduleParallel(state.Dependency);
+
+        [BurstCompile]
+        [WithNone(typeof(CpuEngine), typeof(SharedTimeline))]
+        partial struct TransitionJob : IJobEntity
+        {
+            public float DeltaTime;
+
+            void Execute(in Rig rig, in TimeScale scale, in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in DynamicBuffer<ClipState> states, ref DynamicBuffer<TransitionIntent> intents, ref DynamicBuffer<GpuBoneTransition> transitions, ref DynamicBuffer<RecentClipState> recent, ref RecentFrames frames)
+            {
+                if (!rig.Value.IsCreated)
+                    return;
+                ref var blob = ref rig.Value.Value;
+                var delta = math.abs(DeltaTime * scale.Value);
+                var shift = frames.Count == 0 || (math.isfinite(delta) && delta > 0f);
+                var pending = intents.AsNativeArray().AsReadOnlySpan();
+                byte added = 0;
+                if (Inertial.AnyPending(pending) || (frames.Offsets & (RecentFrames.Added | RecentFrames.Latest)) != 0)
+                {
+                    var clipView = clips.AsNativeArray().AsReadOnlySpan();
+                    var maskView = masks.AsNativeArray().AsReadOnlySpan();
+                    var view = states.AsNativeArray().AsReadOnlySpan();
+                    var history = recent.Reinterpret<ClipState>().AsNativeArray().AsReadOnlySpan();
+                    var latest = history.Slice(0, frames.LatestStates);
+                    var before = history.Slice(frames.LatestStates);
+                    var latestLive = (frames.Offsets & RecentFrames.Latest) != 0;
+                    var beforeLive = (frames.Offsets & RecentFrames.Before) != 0;
+                    var count = math.min(blob.Bones.Length, transitions.Length);
+                    for (var b = 0; b < count; b++)
+                    {
+                        ref var bone = ref transitions.ElementAt(b);
+                        if (Inertial.Begins(pending, maskView, b, out var seconds))
+                        {
+                            var outgoing = default(PoseHistory);
+                            if (frames.Count > 1)
+                                outgoing.Capture(Inertial.ToMotion(Inertial.Outgoing(ref blob, clipView, maskView, before, b, bone.Before, beforeLive)), 0f);
+                            if (frames.Count > 0)
+                                outgoing.Capture(Inertial.ToMotion(Inertial.Outgoing(ref blob, clipView, maskView, latest, b, bone.Latest, latestLive)), frames.Interval);
+                            bone.Offset = PoseTransition.Create(outgoing, Inertial.ToMotion(Evaluation.Bone(ref blob, clipView, maskView, view, b)), seconds);
+                            bone.Elapsed = 0f;
+                        }
+                        if (Inertial.Advance(ref bone, delta))
+                            added = RecentFrames.Added;
+                        if (shift)
+                        {
+                            bone.Before = bone.Latest;
+                            bone.Latest = bone.Added;
+                        }
+                    }
+                }
+                Inertial.Consume(ref intents);
+                if (!shift)
+                {
+                    frames.Offsets = (byte)((frames.Offsets & ~RecentFrames.Added) | added);
+                    return;
+                }
+                frames.Offsets = (byte)(added | (added != 0 ? RecentFrames.Latest : 0) | ((frames.Offsets & RecentFrames.Latest) != 0 ? RecentFrames.Before : 0));
+                Remember(ref recent, ref frames, states);
+                frames.Interval = frames.Count == 0 ? 0f : delta;
+                frames.Count = (byte)math.min(frames.Count + 1, 2);
+            }
+
+            static void Remember(ref DynamicBuffer<RecentClipState> recent, ref RecentFrames frames, in DynamicBuffer<ClipState> states)
+            {
+                var current = states.Length;
+                var latest = frames.LatestStates;
+                recent.ResizeUninitialized(current + latest);
+                for (var i = latest - 1; i >= 0; i--)
+                    recent[current + i] = recent[i];
+                for (var i = 0; i < current; i++)
+                    recent[i] = new RecentClipState { Value = states[i] };
+                frames.LatestStates = current;
             }
         }
     }

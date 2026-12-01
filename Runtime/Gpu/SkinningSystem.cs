@@ -73,9 +73,9 @@ namespace SA
             using (RegisterMarker.Auto())
                 Register();
 
-            var rigCounts = new NativeArray<int4>(rigs.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);
+            var rigCounts = new NativeArray<RigTally>(rigs.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);
             var skinCounts = new NativeArray<int2>(skins.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);
-            var totals = new NativeArray<int>(6, Allocator.TempJob);
+            var totals = new NativeArray<int>(7, Allocator.TempJob);
             using (LayoutMarker.Auto())
             {
                 var counted = new RigCountJob
@@ -85,6 +85,8 @@ namespace SA
                     Clips = GetBufferTypeHandle<ClipAsset>(true),
                     Masks = GetBufferTypeHandle<MaskAsset>(true),
                     Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                    Frames = GetComponentTypeHandle<RecentFrames>(true),
+                    Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
                     Counts = rigCounts
                 }.ScheduleParallel(rigs, Dependency);
                 counted = new SkinCountJob { Skins = GetComponentTypeHandle<Skin>(true), Counts = skinCounts }.ScheduleParallel(skins, counted);
@@ -95,6 +97,7 @@ namespace SA
             var motions = new NativeArray<GpuMotion>(totals[2], Allocator.TempJob);
             var cpuPoses = new NativeArray<float4x4>(totals[3], Allocator.TempJob);
             var skinJobs = new NativeArray<GpuSkinJob>(totals[4], Allocator.TempJob);
+            var offsets = new NativeArray<BonePose>(totals[6], Allocator.TempJob);
             using (FillMarker.Auto())
             {
                 var filled = new RigFillJob
@@ -106,6 +109,8 @@ namespace SA
                     Cpu = GetComponentTypeHandle<CpuEngine>(true),
                     Worlds = GetComponentTypeHandle<LocalToWorld>(true),
                     BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
+                    Frames = GetComponentTypeHandle<RecentFrames>(true),
+                    Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
                     Slots = GetComponentTypeHandle<PoseSlot>(),
                     BoneWorlds = GetComponentLookup<LocalToWorld>(true),
                     Records = pipeline.Registry.Rigs,
@@ -115,7 +120,8 @@ namespace SA
                     GpuPoseCount = totals[1],
                     Instances = instances,
                     Motions = motions,
-                    CpuPoses = cpuPoses
+                    CpuPoses = cpuPoses,
+                    Offsets = offsets
                 }.ScheduleParallel(rigs, default);
                 filled = new SkinFillJob
                 {
@@ -131,13 +137,14 @@ namespace SA
             }
 
             using (UploadMarker.Auto())
-                pipeline.Execute(instances, motions, cpuPoses, totals[1], skinJobs, totals[5]);
+                pipeline.Execute(instances, motions, cpuPoses, totals[1], skinJobs, totals[5], offsets);
             if (identityMatrix.IsCreated && pipeline != null && pipeline.SkinMatrices.Buffer != null && pipeline.SkinMatrices.Buffer.count > 0)
                 pipeline.SkinMatrices.Buffer.SetData(identityMatrix, 0, 0, 1);
             instances.Dispose();
             motions.Dispose();
             cpuPoses.Dispose();
             skinJobs.Dispose();
+            offsets.Dispose();
             rigCounts.Dispose();
             skinCounts.Dispose();
             totals.Dispose();
@@ -168,6 +175,25 @@ namespace SA
         static bool OnCpu(in ArchetypeChunk chunk, ref ComponentTypeHandle<CpuEngine> handle, int index) =>
             chunk.Has(ref handle) && chunk.IsComponentEnabled(ref handle, index);
 
+        static bool OffsetsLive(in ArchetypeChunk chunk, ref ComponentTypeHandle<RecentFrames> frames, ref BufferTypeHandle<GpuBoneTransition> transitions, int index, int boneCount) =>
+            chunk.Has(ref frames) && chunk.Has(ref transitions)
+            && (chunk.GetNativeArray(ref frames)[index].Offsets & RecentFrames.Added) != 0
+            && chunk.GetBufferAccessor(ref transitions)[index].Length >= boneCount;
+
+        internal struct RigTally
+        {
+            public int Instances, GpuBones, Motions, CpuBones, Offsets;
+
+            public static RigTally operator +(RigTally a, RigTally b) => new RigTally
+            {
+                Instances = a.Instances + b.Instances,
+                GpuBones = a.GpuBones + b.GpuBones,
+                Motions = a.Motions + b.Motions,
+                CpuBones = a.CpuBones + b.CpuBones,
+                Offsets = a.Offsets + b.Offsets
+            };
+        }
+
         [BurstCompile]
         struct RigCountJob : IJobChunk
         {
@@ -176,7 +202,9 @@ namespace SA
             [ReadOnly] public BufferTypeHandle<ClipAsset> Clips;
             [ReadOnly] public BufferTypeHandle<MaskAsset> Masks;
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
-            [NativeDisableParallelForRestriction] public NativeArray<int4> Counts;
+            [ReadOnly] public ComponentTypeHandle<RecentFrames> Frames;
+            [ReadOnly] public BufferTypeHandle<GpuBoneTransition> Transitions;
+            [NativeDisableParallelForRestriction] public NativeArray<RigTally> Counts;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
@@ -184,7 +212,7 @@ namespace SA
                 var states = chunk.GetBufferAccessor(ref States);
                 var clips = chunk.GetBufferAccessor(ref Clips);
                 var masks = chunk.GetBufferAccessor(ref Masks);
-                var counts = int4.zero;
+                var counts = default(RigTally);
                 for (var i = 0; i < chunk.Count; i++)
                 {
                     var reference = rigs[i].Value;
@@ -193,15 +221,17 @@ namespace SA
                     ref var rig = ref reference.Value;
                     if (OnCpu(chunk, ref Cpu, i))
                     {
-                        counts.w += rig.Bones.Length;
+                        counts.CpuBones += rig.Bones.Length;
                         continue;
                     }
-                    counts.x += 1;
-                    counts.y += rig.Bones.Length;
+                    counts.Instances += 1;
+                    counts.GpuBones += rig.Bones.Length;
+                    if (OffsetsLive(chunk, ref Frames, ref Transitions, i, rig.Bones.Length))
+                        counts.Offsets += rig.Bones.Length;
                     var list = states[i];
                     for (var s = 0; s < list.Length; s++)
                         if (Evaluation.Contributes(ref rig, clips[i].AsNativeArray().AsReadOnlySpan(), masks[i].AsNativeArray().AsReadOnlySpan(), list[s]))
-                            counts.z++;
+                            counts.Motions++;
                 }
                 Counts[unfilteredChunkIndex] = counts;
             }
@@ -230,18 +260,18 @@ namespace SA
         [BurstCompile]
         struct LayoutJob : IJob
         {
-            public NativeArray<int4> RigCounts;
+            public NativeArray<RigTally> RigCounts;
             public NativeArray<int2> SkinCounts;
             public NativeArray<int> Totals;
 
             public void Execute()
             {
-                var rigSum = int4.zero;
+                var rigSum = default(RigTally);
                 for (var i = 0; i < RigCounts.Length; i++)
                 {
                     var count = RigCounts[i];
                     RigCounts[i] = rigSum;
-                    rigSum += count;
+                    rigSum = rigSum + count;
                 }
                 var skinSum = new int2(0, 1);
                 for (var i = 0; i < SkinCounts.Length; i++)
@@ -250,12 +280,13 @@ namespace SA
                     SkinCounts[i] = skinSum;
                     skinSum += count;
                 }
-                Totals[0] = rigSum.x;
-                Totals[1] = rigSum.y;
-                Totals[2] = rigSum.z;
-                Totals[3] = rigSum.w;
+                Totals[0] = rigSum.Instances;
+                Totals[1] = rigSum.GpuBones;
+                Totals[2] = rigSum.Motions;
+                Totals[3] = rigSum.CpuBones;
                 Totals[4] = skinSum.x;
                 Totals[5] = skinSum.y;
+                Totals[6] = rigSum.Offsets;
             }
         }
 
@@ -269,16 +300,19 @@ namespace SA
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
             [ReadOnly] public ComponentTypeHandle<LocalToWorld> Worlds;
             [ReadOnly] public BufferTypeHandle<BoneEntity> BoneEntities;
+            [ReadOnly] public ComponentTypeHandle<RecentFrames> Frames;
+            [ReadOnly] public BufferTypeHandle<GpuBoneTransition> Transitions;
             public ComponentTypeHandle<PoseSlot> Slots;
             [ReadOnly] public ComponentLookup<LocalToWorld> BoneWorlds;
             [ReadOnly] public NativeHashMap<Hash128, RigRecord> Records;
             [ReadOnly] public NativeHashMap<Hash128, int> ClipSamples;
             [ReadOnly] public NativeHashMap<Hash128, int> MaskBases;
-            [ReadOnly] public NativeArray<int4> Bases;
+            [ReadOnly] public NativeArray<RigTally> Bases;
             public int GpuPoseCount;
             [NativeDisableParallelForRestriction] public NativeArray<GpuInstance> Instances;
             [NativeDisableParallelForRestriction] public NativeArray<GpuMotion> Motions;
             [NativeDisableParallelForRestriction] public NativeArray<float4x4> CpuPoses;
+            [NativeDisableParallelForRestriction] public NativeArray<BonePose> Offsets;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
@@ -301,21 +335,21 @@ namespace SA
                         var boneCount = rig.Bones.Length;
                         if (OnCpu(chunk, ref Cpu, i))
                         {
-                            slot = GpuPoseCount + at.w;
+                            slot = GpuPoseCount + at.CpuBones;
                             var rigFromWorld = math.inverse(worlds[i].Value);
                             for (var b = 0; b < boneCount; b++)
                             {
                                 var bone = hasBones && b < boneEntities[i].Length ? boneEntities[i][b].Value : Entity.Null;
-                                CpuPoses[at.w + b] = BoneWorlds.TryGetComponent(bone, out var world)
+                                CpuPoses[at.CpuBones + b] = BoneWorlds.TryGetComponent(bone, out var world)
                                     ? GpuFrame.Pack(PoseAlgebra.Affine(math.mul(rigFromWorld, world.Value)))
                                     : GpuFrame.Identity;
                             }
-                            at.w += boneCount;
+                            at.CpuBones += boneCount;
                         }
                         else if (Records.TryGetValue(rig.Id, out var record))
                         {
-                            slot = at.y;
-                            var motionBase = at.z;
+                            slot = at.GpuBones;
+                            var motionBase = at.Motions;
                             var list = states[i];
                             for (var s = 0; s < list.Length; s++)
                                 if (Evaluation.Contributes(ref rig, clips[i].AsNativeArray().AsReadOnlySpan(), masks[i].AsNativeArray().AsReadOnlySpan(), list[s]))
@@ -323,17 +357,27 @@ namespace SA
                                     var state = list[s];
                                     ref var clip = ref clips[i][state.Clip.Index].Value.Value;
                                     var mask = masks[i][state.Mask.Index].Value;
-                                    Motions[at.z++] = GpuFrame.Motion(ref clip, state, ClipSamples[clip.Id], MaskBases[mask.Value.Id]);
+                                    Motions[at.Motions++] = GpuFrame.Motion(ref clip, state, ClipSamples[clip.Id], MaskBases[mask.Value.Id]);
                                 }
-                            Instances[at.x++] = new GpuInstance
+                            var offsetBase = at.Offsets;
+                            if (OffsetsLive(chunk, ref Frames, ref Transitions, i, boneCount))
+                            {
+                                var transitions = chunk.GetBufferAccessor(ref Transitions)[i];
+                                for (var b = 0; b < boneCount; b++)
+                                    Offsets[at.Offsets + b] = transitions[b].Added;
+                                at.Offsets += boneCount;
+                            }
+                            Instances[at.Instances++] = new GpuInstance
                             {
                                 BoneBase = (uint)record.BoneBase,
                                 BoneCount = (uint)boneCount,
                                 PoseBase = (uint)slot,
                                 MotionBase = (uint)motionBase,
-                                MotionCount = (uint)(at.z - motionBase)
+                                MotionCount = (uint)(at.Motions - motionBase),
+                                OffsetBase = (uint)offsetBase,
+                                OffsetCount = (uint)(at.Offsets - offsetBase)
                             };
-                            at.y += boneCount;
+                            at.GpuBones += boneCount;
                         }
                     }
                     slots[i] = new PoseSlot { Base = slot };

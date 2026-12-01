@@ -328,7 +328,8 @@ namespace SA.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void GpuMatchesCpuEvaluationAndSkinning(bool tangents)
+        [TestCase(true, true)]
+        public void GpuMatchesCpuEvaluationAndSkinning(bool tangents, bool offsets = false)
         {
             TestRigs.RequireGpu();
             var rig = TestRigs.Build(5, 0.8f, tangents);
@@ -362,18 +363,29 @@ namespace SA.Tests
                     if (Evaluation.Contributes(ref rig.Value, rig.Clips, rig.Masks, states[i]))
                         motions.Add(GpuFrame.Motion(ref rig.Clips[states[i].Clip.Index].Value.Value, states[i], pipeline.Registry.ClipSamples[rig.Clips[states[i].Clip.Index].Value.Value.Id], pipeline.Registry.MaskBases[rig.Masks[states[i].Mask.Index].Value.Value.Id]));
                 var instances = new NativeArray<GpuInstance>(1, Allocator.Temp);
-                instances[0] = new GpuInstance { BoneBase = (uint)record.BoneBase, BoneCount = 2, PoseBase = 0, MotionBase = 0, MotionCount = (uint)motions.Length };
+                instances[0] = new GpuInstance { BoneBase = (uint)record.BoneBase, BoneCount = 2, PoseBase = 0, MotionBase = 0, MotionCount = (uint)motions.Length, OffsetBase = 1, OffsetCount = offsets ? 2u : 0u };
+                var added = new NativeArray<BonePose>(3, Allocator.Temp);
+                added[0] = new BonePose { Position = 9f, Rotation = quaternion.RotateX(2f), Scale = 3f };
+                added[1] = new BonePose { Position = new float3(0.1f, -0.2f, 0.05f), Rotation = quaternion.EulerXYZ(0.2f, -0.4f, 0.3f), Scale = new float3(1.1f, 0.9f, 1f) };
+                added[2] = new BonePose { Position = new float3(-0.3f, 0.1f, 0.2f), Rotation = quaternion.EulerXYZ(-0.5f, 0.1f, 0.6f), Scale = 1.2f };
                 var jobs = new NativeArray<GpuSkinJob>(1, Allocator.Temp);
                 jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = 0, OutputBase = 1 };
-                pipeline.Execute(instances, motions.AsArray(), new NativeArray<float4x4>(0, Allocator.Temp), 2, jobs, 3);
+                pipeline.Execute(instances, motions.AsArray(), new NativeArray<float4x4>(0, Allocator.Temp), 2, jobs, 3, added);
                 var poses = new float4x4[2];
                 var matrices = new float4x4[3];
                 pipeline.Poses.Buffer.GetData(poses, 0, 0, 2);
                 pipeline.SkinMatrices.Buffer.GetData(matrices, 0, 0, 3);
 
                 var view = states.AsNativeArray().AsReadOnlySpan();
-                var model0 = PoseAlgebra.Affine(Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 0));
-                var model1 = PoseAlgebra.Mul(model0, PoseAlgebra.Affine(Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 1)));
+                var local0 = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 0);
+                var local1 = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 1);
+                if (offsets)
+                {
+                    local0 = PoseAlgebra.Offset(local0, added[1]);
+                    local1 = PoseAlgebra.Offset(local1, added[2]);
+                }
+                var model0 = PoseAlgebra.Affine(local0);
+                var model1 = PoseAlgebra.Mul(model0, PoseAlgebra.Affine(local1));
                 AssertNear(model0, poses[0]);
                 AssertNear(model1, poses[1]);
                 AssertNear(PoseAlgebra.Mul(PoseAlgebra.Mul(skin.Value.MeshFromRig, model1), skin.Value.Bindposes[0]), matrices[1]);

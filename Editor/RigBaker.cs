@@ -108,7 +108,7 @@ namespace SA.Editor
                 DependsOn(bone);
             for (var i = 0; i < skins.Count; i++)
                 RigBuilder.ValidateSkin(skins[i], meshes[i], skeletonSet, errors);
-            var cpu = authoring.Engine == Engine.Cpu || authoring.Inertialize || authoring.FootIK || features.Length > 0;
+            var cpu = authoring.Engine == Engine.Cpu || authoring.FootIK || features.Length > 0;
             if (!cpu)
                 foreach (var renderer in GetComponentsInChildren<Renderer>())
                     if (!renderer.TryGetComponent<SkinAuthoring>(out _))
@@ -208,11 +208,16 @@ namespace SA.Editor
                 foreach (var bone in boneEntities)
                     bones.Add(new BoneEntity { Value = bone });
                 if (authoring.Inertialize)
-                {
-                    AddBuffer<TransitionIntent>(entity);
                     AddBuffer<BoneTransition>(entity).Resize(boneEntities.Length, NativeArrayOptions.ClearMemory);
-                }
             }
+            else if (authoring.Inertialize)
+            {
+                AddBuffer<GpuBoneTransition>(entity).Resize(boneEntities.Length, NativeArrayOptions.ClearMemory);
+                AddBuffer<RecentClipState>(entity);
+                AddComponent<RecentFrames>(entity);
+            }
+            if (authoring.Inertialize)
+                AddBuffer<TransitionIntent>(entity);
             var baked = AddBuffer<BakedBone>(entity);
             foreach (var bone in boneEntities)
                 baked.Add(new BakedBone { Value = bone });

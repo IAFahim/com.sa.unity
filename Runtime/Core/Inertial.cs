@@ -46,6 +46,33 @@ namespace SA
             return ToBone(output);
         }
 
+        public static bool Advance(ref GpuBoneTransition bone, float deltaTime)
+        {
+            var length = Length(bone.Offset);
+            if (bone.Elapsed >= length)
+            {
+                bone.Added = BonePose.Identity;
+                return false;
+            }
+            bone.Elapsed = math.min(bone.Elapsed + deltaTime, length);
+            bone.Added = ToBone(PoseTransition.Apply(ref bone.Offset, MotionPose.Identity, bone.Elapsed));
+            return bone.Elapsed < length;
+        }
+
+        public static BonePose Outgoing(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone, in BonePose offset, bool offsetLive)
+        {
+            var pose = Evaluation.Bone(ref rig, clips, masks, states, bone);
+            return offsetLive ? PoseAlgebra.Offset(pose, offset) : pose;
+        }
+
+        public static bool AnyPending(ReadOnlySpan<TransitionIntent> intents)
+        {
+            for (var i = 0; i < intents.Length; i++)
+                if (intents[i].Pending)
+                    return true;
+            return false;
+        }
+
         public static void Observe(ref BoneTransition bone, in BonePose output, float deltaTime) =>
             bone.History.Capture(ToMotion(output), deltaTime);
 
