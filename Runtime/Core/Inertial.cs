@@ -1,6 +1,8 @@
 using System;
 using SA.Motion.Inertialization;
 using SA.Motion.Unity;
+using Unity.Entities;
+using Unity.Mathematics;
 using MotionPose = SA.Motion.Numerics.Pose;
 
 namespace SA
@@ -21,23 +23,60 @@ namespace SA
             Scale = Conversions.ToUnity(pose.Scale)
         };
 
-        public static BonePose Step(ref BoneTransition bone, in BonePose destination, bool begin, float seconds, float elapsed, float deltaTime)
+        public static float Length(in PoseTransition offset) =>
+            math.max(offset.Position.Decay.Duration, math.max(offset.Rotation.Decay.Duration, offset.LogScale.Decay.Duration));
+
+        public static BonePose Step(ref BoneTransition bone, in BonePose destination, bool begin, float seconds, float deltaTime)
         {
-            if (!begin && elapsed >= seconds)
+            var target = ToMotion(destination);
+            if (begin)
+            {
+                bone.Offset = PoseTransition.Create(bone.History, target, seconds);
+                bone.Elapsed = 0f;
+            }
+            var length = Length(bone.Offset);
+            if (bone.Elapsed >= length)
             {
                 Observe(ref bone, destination, deltaTime);
                 return destination;
             }
-            var target = ToMotion(destination);
-            if (begin)
-                bone.Offset = PoseTransition.Create(bone.History, target, seconds);
-            var output = PoseTransition.Apply(ref bone.Offset, target, elapsed);
+            bone.Elapsed = math.min(bone.Elapsed + deltaTime, length);
+            var output = PoseTransition.Apply(ref bone.Offset, target, bone.Elapsed);
             bone.History.Capture(output, deltaTime);
             return ToBone(output);
         }
 
         public static void Observe(ref BoneTransition bone, in BonePose output, float deltaTime) =>
             bone.History.Capture(ToMotion(output), deltaTime);
+
+        public static bool Begins(ReadOnlySpan<TransitionIntent> intents, ReadOnlySpan<MaskAsset> masks, int bone, out float seconds)
+        {
+            seconds = 0f;
+            var begins = false;
+            for (var i = 0; i < intents.Length; i++)
+            {
+                var intent = intents[i];
+                if (!intent.Pending || intent.Mask.Index >= masks.Length || !masks[intent.Mask.Index].Value.IsCreated)
+                    continue;
+                ref var weights = ref masks[intent.Mask.Index].Value.Value.Weights;
+                if (bone >= weights.Length || !(weights[bone] > 0f))
+                    continue;
+                begins = true;
+                seconds = math.max(seconds, intent.Seconds);
+            }
+            return begins;
+        }
+
+        public static void Consume(ref DynamicBuffer<TransitionIntent> intents)
+        {
+            for (var i = 0; i < intents.Length; i++)
+                if (intents[i].Pending)
+                {
+                    var intent = intents[i];
+                    intent.Pending = false;
+                    intents[i] = intent;
+                }
+        }
 
         public static uint Membership(ReadOnlySpan<ClipId> clips, in PlayOptions options)
         {

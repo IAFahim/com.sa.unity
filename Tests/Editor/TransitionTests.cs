@@ -23,15 +23,16 @@ namespace SA.Tests
         {
             using var rig = TestRigs.Build();
             using var world = new World("SA.Transition.Gait");
-            var states = world.EntityManager.AddBuffer<ClipState>(world.EntityManager.CreateEntity());
-            var intent = new TransitionIntent();
-            TransitionPlayback.Play(ref states, ref intent, 1, TestRigs.Clip(rig, 0), 0.4f, PlayOptions.Default);
+            var entity = world.EntityManager.CreateEntity(typeof(ClipState), typeof(TransitionIntent));
+            var states = world.EntityManager.GetBuffer<ClipState>(entity);
+            var intents = world.EntityManager.GetBuffer<TransitionIntent>(entity);
+            TransitionPlayback.Play(ref states, ref intents, 1, TestRigs.Clip(rig, 0), 0.4f, PlayOptions.Default);
             Playback.Step(ref states, rig.Clips, 0.73f);
-            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.PlaySynced(ref states, ref intent, 2, TestRigs.Clip(rig, 1), 0.4f, PlayOptions.Default));
+            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.PlaySynced(ref states, ref intents, 2, TestRigs.Clip(rig, 1), 0.4f, PlayOptions.Default));
             Assert.AreEqual(0.73f, states[0].Phase, 1e-5f);
             Playback.Step(ref states, rig.Clips, 0.1f);
             var phase = states[0].Phase;
-            Assert.AreEqual(RequestDecision.Keep, TransitionPlayback.PlaySynced(ref states, ref intent, 2, TestRigs.Clip(rig, 1), 0.4f, PlayOptions.Default));
+            Assert.AreEqual(RequestDecision.Keep, TransitionPlayback.PlaySynced(ref states, ref intents, 2, TestRigs.Clip(rig, 1), 0.4f, PlayOptions.Default));
             Assert.AreEqual(phase, states[0].Phase);
         }
 
@@ -42,17 +43,17 @@ namespace SA.Tests
             using var world = new World("SA.Transition.Keep");
             var entity = world.EntityManager.CreateEntity(typeof(ClipState), typeof(TransitionIntent));
             var states = world.EntityManager.GetBuffer<ClipState>(entity);
-            var intent = new TransitionIntent();
+            var intents = world.EntityManager.GetBuffer<TransitionIntent>(entity);
             var clip = TestRigs.Clip(rig, 0);
-            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.Play(ref states, ref intent, 7u, clip, 0.3f, PlayOptions.Default));
-            Assert.IsTrue(intent.Pending);
-            Assert.AreEqual(1u, intent.Request.Revision);
-            Assert.AreEqual(0.3f, intent.Seconds, 1e-6f);
+            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.Play(ref states, ref intents, 7u, clip, 0.3f, PlayOptions.Default));
+            Assert.IsTrue(intents[0].Pending);
+            Assert.AreEqual(1u, intents[0].Request.Revision);
+            Assert.AreEqual(0.3f, intents[0].Seconds, 1e-6f);
             Playback.Step(ref states, rig.Clips, 0.4f);
-            intent.Pending = false;
-            Assert.AreEqual(RequestDecision.Keep, TransitionPlayback.Play(ref states, ref intent, 7u, clip, 0.3f, PlayOptions.Default));
-            Assert.IsFalse(intent.Pending);
-            Assert.AreEqual(1u, intent.Request.Revision);
+            Inertial.Consume(ref intents);
+            Assert.AreEqual(RequestDecision.Keep, TransitionPlayback.Play(ref states, ref intents, 7u, clip, 0.3f, PlayOptions.Default));
+            Assert.IsFalse(intents[0].Pending);
+            Assert.AreEqual(1u, intents[0].Request.Revision);
             Assert.AreEqual(1, states.Length);
             Assert.AreEqual(0.4f, states[0].Phase, 1e-6f);
         }
@@ -64,14 +65,14 @@ namespace SA.Tests
             using var world = new World("SA.Transition.Cut");
             var entity = world.EntityManager.CreateEntity(typeof(ClipState), typeof(TransitionIntent));
             var states = world.EntityManager.GetBuffer<ClipState>(entity);
-            var intent = new TransitionIntent();
-            TransitionPlayback.Play(ref states, ref intent, 1u, TestRigs.Clip(rig, 0), 0.5f, PlayOptions.Default);
+            var intents = world.EntityManager.GetBuffer<TransitionIntent>(entity);
+            TransitionPlayback.Play(ref states, ref intents, 1u, TestRigs.Clip(rig, 0), 0.5f, PlayOptions.Default);
             Playback.Step(ref states, rig.Clips, 0.3f);
-            intent.Pending = false;
+            Inertial.Consume(ref intents);
             var next = TestRigs.Clip(rig, 1);
-            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.Play(ref states, ref intent, 2u, next, 0.5f, PlayOptions.Default));
-            Assert.AreEqual(2u, intent.Request.Revision);
-            Assert.IsTrue(intent.Pending);
+            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.Play(ref states, ref intents, 2u, next, 0.5f, PlayOptions.Default));
+            Assert.AreEqual(2u, intents[0].Request.Revision);
+            Assert.IsTrue(intents[0].Pending);
             Assert.AreEqual(1, states.Length);
             Assert.IsTrue(states[0].Clip.Is(next));
             Assert.AreEqual(0f, states[0].Phase);
@@ -86,13 +87,13 @@ namespace SA.Tests
             using var world = new World("SA.Transition.Misuse");
             var entity = world.EntityManager.CreateEntity(typeof(ClipState), typeof(TransitionIntent));
             var states = world.EntityManager.GetBuffer<ClipState>(entity);
-            var intent = new TransitionIntent();
-            TransitionPlayback.Play(ref states, ref intent, 5u, TestRigs.Clip(rig, 0), 0.5f, PlayOptions.Default);
-            intent.Pending = false;
-            var before = intent;
-            Assert.AreEqual(RequestDecision.Misuse, TransitionPlayback.Play(ref states, ref intent, 5u, TestRigs.Clip(rig, 1), 0.5f, PlayOptions.Default));
-            Assert.AreEqual(before.Request, intent.Request);
-            Assert.IsFalse(intent.Pending);
+            var intents = world.EntityManager.GetBuffer<TransitionIntent>(entity);
+            TransitionPlayback.Play(ref states, ref intents, 5u, TestRigs.Clip(rig, 0), 0.5f, PlayOptions.Default);
+            Inertial.Consume(ref intents);
+            var before = intents[0];
+            Assert.AreEqual(RequestDecision.Misuse, TransitionPlayback.Play(ref states, ref intents, 5u, TestRigs.Clip(rig, 1), 0.5f, PlayOptions.Default));
+            Assert.AreEqual(before.Request, intents[0].Request);
+            Assert.IsFalse(intents[0].Pending);
             Assert.AreEqual(1, states.Length);
             Assert.IsTrue(states[0].Clip.Is(TestRigs.Clip(rig, 0)));
         }
@@ -104,13 +105,13 @@ namespace SA.Tests
             using var world = new World("SA.Transition.Blend");
             var entity = world.EntityManager.CreateEntity(typeof(ClipState), typeof(TransitionIntent));
             var states = world.EntityManager.GetBuffer<ClipState>(entity);
-            var intent = new TransitionIntent();
+            var intents = world.EntityManager.GetBuffer<TransitionIntent>(entity);
             var clips = new[] { TestRigs.Clip(rig, 0), TestRigs.Clip(rig, 1) };
-            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.Blend(ref states, ref intent, 9u, clips, new[] { 0.3f, 0.7f }, 0.4f, PlayOptions.Default));
-            intent.Pending = false;
-            Assert.AreEqual(RequestDecision.Keep, TransitionPlayback.Blend(ref states, ref intent, 9u, clips, new[] { 0.6f, 0.4f }, 0.4f, PlayOptions.Default));
-            Assert.IsFalse(intent.Pending);
-            Assert.AreEqual(1u, intent.Request.Revision);
+            Assert.AreEqual(RequestDecision.Start, TransitionPlayback.Blend(ref states, ref intents, 9u, clips, new[] { 0.3f, 0.7f }, 0.4f, PlayOptions.Default));
+            Inertial.Consume(ref intents);
+            Assert.AreEqual(RequestDecision.Keep, TransitionPlayback.Blend(ref states, ref intents, 9u, clips, new[] { 0.6f, 0.4f }, 0.4f, PlayOptions.Default));
+            Assert.IsFalse(intents[0].Pending);
+            Assert.AreEqual(1u, intents[0].Request.Revision);
             Assert.AreEqual(2, states.Length);
             Assert.AreEqual(0.6f, states[0].Weight, 1e-6f);
             Assert.AreEqual(0.4f, states[1].Weight, 1e-6f);
@@ -125,29 +126,26 @@ namespace SA.Tests
             var c = Pose(new float3(0.5f, -1f, 4f), quaternion.RotateZ(-0.8f));
             var last = a;
             for (var i = 0; i < 3; i++)
-                last = Inertial.Step(ref bone, a, false, 0f, 0f, Frame);
-            var start = Inertial.Step(ref bone, b, true, 0.5f, 0f, Frame);
-            Assert.Less(TestRigs.Distance(last, start), 1e-5f);
+                last = Inertial.Step(ref bone, a, false, 0f, Frame);
+            var start = Inertial.Step(ref bone, b, true, 0.5f, Frame);
+            Assert.Less(TestRigs.Distance(last, start), 0.01f, "a resting bone barely moves on the switch frame");
             var previous = TestRigs.Distance(start, b);
             Assert.Greater(previous, 1f);
-            var elapsed = 0f;
+            var before = start;
             var output = start;
-            while (elapsed < 0.2f)
+            for (var elapsed = Frame; elapsed < 0.2f; elapsed += Frame)
             {
-                elapsed += Frame;
-                output = Inertial.Step(ref bone, b, false, 0.5f, elapsed, Frame);
+                before = output;
+                output = Inertial.Step(ref bone, b, false, 0.5f, Frame);
                 var distance = TestRigs.Distance(output, b);
                 Assert.LessOrEqual(distance, previous + 1e-6f);
                 previous = distance;
             }
-            var interrupted = Inertial.Step(ref bone, c, true, 0.5f, 0f, Frame);
-            Assert.Less(TestRigs.Distance(output, interrupted), 1e-5f);
-            elapsed = 0f;
-            while (elapsed < 0.6f)
-            {
-                elapsed += Frame;
-                output = Inertial.Step(ref bone, c, false, 0.5f, elapsed, Frame);
-            }
+            var step = TestRigs.Distance(before, output);
+            var interrupted = Inertial.Step(ref bone, c, true, 0.5f, Frame);
+            Assert.Less(TestRigs.Distance(output, interrupted), step + 0.01f, "the interrupting frame continues at the old speed instead of jumping");
+            for (var elapsed = 0f; elapsed < 0.6f; elapsed += Frame)
+                output = Inertial.Step(ref bone, c, false, 0.5f, Frame);
             Assert.Less(TestRigs.Distance(output, c), 1e-6f);
         }
 
@@ -164,7 +162,7 @@ namespace SA.Tests
             bones.Add(new BoneEntity { Value = child });
             if (inertial)
             {
-                manager.AddComponent<TransitionIntent>(owner);
+                manager.AddBuffer<TransitionIntent>(owner);
                 manager.AddBuffer<BoneTransition>(owner).Resize(2, NativeArrayOptions.ClearMemory);
             }
             return (owner, child);
@@ -210,14 +208,15 @@ namespace SA.Tests
             void Request(uint key, int clip)
             {
                 var states = manager.GetBuffer<ClipState>(owner);
-                var intent = manager.GetComponentData<TransitionIntent>(owner);
-                TransitionPlayback.Play(ref states, ref intent, key, TestRigs.Clip(rig, clip), 0.5f, PlayOptions.Default);
-                manager.SetComponentData(owner, intent);
+                var intents = manager.GetBuffer<TransitionIntent>(owner);
+                TransitionPlayback.Play(ref states, ref intents, key, TestRigs.Clip(rig, clip), 0.5f, PlayOptions.Default);
             }
 
             Request(1u, 0);
-            for (var i = 0; i < 10; i++)
+            for (var i = 0; i < 9; i++)
                 Tick();
+            var earlier = Read(manager.GetComponentData<LocalTransform>(child));
+            Tick();
             var before = Read(manager.GetComponentData<LocalTransform>(child));
 
             Request(2u, 1);
@@ -225,14 +224,60 @@ namespace SA.Tests
             var switched = Read(manager.GetComponentData<LocalTransform>(child));
             var raw = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), 1);
             Assert.Greater(TestRigs.Distance(before, raw), 0.1f, "without inertialization the switch would pop");
-            Assert.Less(TestRigs.Distance(before, switched), 1e-4f, $"before {Show(before)} switched {Show(switched)} raw {Show(raw)}");
+            Assert.Less(TestRigs.Distance(before, switched), TestRigs.Distance(earlier, before) + 0.01f, $"before {Show(before)} switched {Show(switched)} raw {Show(raw)}");
 
             for (var i = 0; i < 40; i++)
                 Tick();
             var landed = Read(manager.GetComponentData<LocalTransform>(child));
             var expected = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), 1);
             Assert.Less(TestRigs.Distance(landed, expected), 1e-4f, $"landed {Show(landed)} expected {Show(expected)}");
-            Assert.IsFalse(manager.GetComponentData<TransitionIntent>(owner).Pending);
+            Assert.IsFalse(manager.GetBuffer<TransitionIntent>(owner)[0].Pending);
+        }
+
+        [Test]
+        public void AnUpperLayerSwitchSmoothsOnlyTheBonesItsMaskCovers()
+        {
+            using var rig = TestRigs.Build();
+            using var world = new World("SA.Transition.Layers");
+            var manager = world.EntityManager;
+            var (owner, child) = CpuRig(manager, rig, true);
+            var root = manager.GetBuffer<BoneEntity>(owner)[0].Value;
+            var playback = world.GetOrCreateSystem<PlaybackSystem>();
+            var pose = world.GetOrCreateSystem<CpuPoseSystem>();
+            var time = 0.0;
+            void Tick()
+            {
+                time += Frame;
+                world.SetTime(new TimeData(time, Frame));
+                playback.Update(world.Unmanaged);
+                pose.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+            }
+
+            void Request(uint key, int clip, in PlayOptions options)
+            {
+                var states = manager.GetBuffer<ClipState>(owner);
+                var intents = manager.GetBuffer<TransitionIntent>(owner);
+                TransitionPlayback.Play(ref states, ref intents, key, TestRigs.Clip(rig, clip), 0.5f, options);
+            }
+
+            Request(1u, 0, PlayOptions.Default);
+            for (var i = 0; i < 9; i++)
+                Tick();
+            var earlier = Read(manager.GetComponentData<LocalTransform>(child));
+            Tick();
+            var before = Read(manager.GetComponentData<LocalTransform>(child));
+
+            Request(2u, 1, PlayOptions.Default.WithLayer(1).WithMask(TestRigs.Mask(rig, 1)));
+            Assert.AreEqual(2, manager.GetBuffer<TransitionIntent>(owner).Length, "each layer keeps its own request");
+            Tick();
+            var view = TestRigs.View(manager.GetBuffer<ClipState>(owner));
+            var rawRoot = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 0);
+            var rawChild = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, view, 1);
+            Assert.Less(TestRigs.Distance(Read(manager.GetComponentData<LocalTransform>(root)), rawRoot), 1e-5f, "the base layer did not change, so the root plays raw");
+            Assert.Greater(TestRigs.Distance(before, rawChild), 0.1f, "without inertialization the upper layer would pop");
+            var switched = Read(manager.GetComponentData<LocalTransform>(child));
+            Assert.Less(TestRigs.Distance(before, switched), TestRigs.Distance(earlier, before) + 0.01f, $"before {Show(before)} switched {Show(switched)}");
         }
 
         [Test]
@@ -258,9 +303,8 @@ namespace SA.Tests
             void Request(uint key, int clip)
             {
                 var states = manager.GetBuffer<ClipState>(owner);
-                var intent = manager.GetComponentData<TransitionIntent>(owner);
-                TransitionPlayback.Play(ref states, ref intent, key, TestRigs.Clip(rig, clip), 0.5f, PlayOptions.Default);
-                manager.SetComponentData(owner, intent);
+                var intents = manager.GetBuffer<TransitionIntent>(owner);
+                TransitionPlayback.Play(ref states, ref intents, key, TestRigs.Clip(rig, clip), 0.5f, PlayOptions.Default);
             }
 
             Request(1u, 0);
@@ -270,15 +314,16 @@ namespace SA.Tests
             var ticks = (int)math.round(0.5f / Frame);
             for (var i = 0; i < ticks; i++)
                 Tick();
-            Assert.AreEqual(0.25f, manager.GetComponentData<TransitionIntent>(owner).Elapsed, 1e-3f, "half speed advances the blend by half the frame time");
+            var bone = manager.GetBuffer<BoneTransition>(owner)[1];
+            Assert.AreEqual(math.min(0.25f, Inertial.Length(bone.Offset)), bone.Elapsed, 1e-3f, "half speed advances the blend by half the frame time");
             var midway = Read(manager.GetComponentData<LocalTransform>(child));
             var raw = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), 1);
             Assert.Greater(TestRigs.Distance(midway, raw), 1e-3f, "the blend must still be running after half its real-time length");
 
             manager.SetComponentData(owner, new TimeScale { Value = 0f });
-            var paused = manager.GetComponentData<TransitionIntent>(owner).Elapsed;
+            var paused = manager.GetBuffer<BoneTransition>(owner)[1].Elapsed;
             Tick();
-            Assert.AreEqual(paused, manager.GetComponentData<TransitionIntent>(owner).Elapsed, "a paused character holds its blend");
+            Assert.AreEqual(paused, manager.GetBuffer<BoneTransition>(owner)[1].Elapsed, "a paused character holds its blend");
 
             manager.SetComponentData(owner, new TimeScale { Value = 0.5f });
             for (var i = 0; i < ticks + 2; i++)

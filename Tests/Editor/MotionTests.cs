@@ -32,7 +32,7 @@ namespace SA.Tests
             manager.SetComponentData(entity, new TimeScale { Value = 1f });
             rig.Attach(manager, entity);
             if (inertial)
-                manager.AddComponent<TransitionIntent>(entity);
+                manager.AddBuffer<TransitionIntent>(entity);
             return entity;
         }
 
@@ -43,6 +43,14 @@ namespace SA.Tests
         }
 
         DynamicBuffer<ClipState> States(Entity entity) => manager.GetBuffer<ClipState>(entity);
+
+        bool Pending(Entity entity)
+        {
+            foreach (var intent in manager.GetBuffer<TransitionIntent>(entity))
+                if (intent.Pending)
+                    return true;
+            return false;
+        }
 
         void Linear(Entity entity, float value)
         {
@@ -66,19 +74,18 @@ namespace SA.Tests
             Tick();
             Assert.AreEqual(1, States(entity).Length);
             Assert.IsTrue(States(entity)[0].Clip.Is(TestRigs.Clip(rig, 0)));
-            Assert.IsTrue(manager.GetComponentData<TransitionIntent>(entity).Pending);
-            var intent = manager.GetComponentData<TransitionIntent>(entity);
-            intent.Pending = false;
-            manager.SetComponentData(entity, intent);
+            Assert.IsTrue(Pending(entity));
+            var intents = manager.GetBuffer<TransitionIntent>(entity);
+            Inertial.Consume(ref intents);
             Linear(entity, 1.1f);
             Tick();
             Assert.IsTrue(States(entity)[0].Clip.Is(TestRigs.Clip(rig, 0)), "inside the hysteresis band the clip holds");
-            Assert.IsFalse(manager.GetComponentData<TransitionIntent>(entity).Pending);
+            Assert.IsFalse(Pending(entity));
             Linear(entity, 1.9f);
             Tick();
             Assert.AreEqual(1, States(entity).Length, "no blending: the old clip is cut");
             Assert.IsTrue(States(entity)[0].Clip.Is(TestRigs.Clip(rig, 1)));
-            Assert.IsTrue(manager.GetComponentData<TransitionIntent>(entity).Pending);
+            Assert.IsTrue(Pending(entity));
             Assert.AreEqual(MotionKind.Linear, manager.GetComponentData<MotionDriver>(entity).Active);
         }
 

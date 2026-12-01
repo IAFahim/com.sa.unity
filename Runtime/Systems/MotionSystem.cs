@@ -95,16 +95,16 @@ namespace SA
             Synced = true
         };
 
-        public static void Apply(ref DynamicBuffer<ClipState> states, ReadOnlySpan<ClipAsset> clips, ref TransitionIntent intent, bool inertialized, in MotionRequest request)
+        public static void Apply(ref DynamicBuffer<ClipState> states, ReadOnlySpan<ClipAsset> clips, ref DynamicBuffer<TransitionIntent> intents, bool inertialized, in MotionRequest request)
         {
             var options = PlayOptions.Default.WithWrap(request.Wrap).WithSpeed(request.TimeDriven ? 0f : request.Rate);
             var key = Key(request.Kind, request.Clip);
             if (!inertialized)
                 Playback.CrossFade(ref states, request.Clip, request.Seconds, options);
             else if (request.Synced)
-                TransitionPlayback.PlaySynced(ref states, ref intent, key, request.Clip, request.Seconds, options);
+                TransitionPlayback.PlaySynced(ref states, ref intents, key, request.Clip, request.Seconds, options);
             else
-                TransitionPlayback.Play(ref states, ref intent, key, request.Clip, request.Seconds, options);
+                TransitionPlayback.Play(ref states, ref intents, key, request.Clip, request.Seconds, options);
             if (request.TimeDriven)
                 Seek(ref states, clips, request.Clip, request.Time);
         }
@@ -136,7 +136,7 @@ namespace SA
                 PlanarClips = SystemAPI.GetBufferLookup<PlanarMotionClip>(true),
                 Directionals = SystemAPI.GetComponentLookup<DirectionalMotion>(true),
                 DirectionalClips = SystemAPI.GetBufferLookup<DirectionalMotionClip>(true),
-                Intents = SystemAPI.GetComponentLookup<TransitionIntent>()
+                Intents = SystemAPI.GetBufferLookup<TransitionIntent>()
             }.ScheduleParallel(state.Dependency);
 
         [BurstCompile]
@@ -150,7 +150,7 @@ namespace SA
             [ReadOnly] public BufferLookup<PlanarMotionClip> PlanarClips;
             [ReadOnly] public ComponentLookup<DirectionalMotion> Directionals;
             [ReadOnly] public BufferLookup<DirectionalMotionClip> DirectionalClips;
-            [NativeDisableParallelForRestriction] public ComponentLookup<TransitionIntent> Intents;
+            [NativeDisableParallelForRestriction] public BufferLookup<TransitionIntent> Intents;
 
             void Execute(Entity entity, in DynamicBuffer<ClipAsset> clips, ref DynamicBuffer<ClipState> states, ref MotionDriver driver)
             {
@@ -178,11 +178,8 @@ namespace SA
                     driver = default;
                     return;
                 }
-                var inertialized = Intents.HasComponent(entity);
-                var intent = inertialized ? Intents[entity] : default;
-                Motions.Apply(ref states, clips.AsNativeArray().AsReadOnlySpan(), ref intent, inertialized, request);
-                if (inertialized)
-                    Intents[entity] = intent;
+                var inertialized = Intents.TryGetBuffer(entity, out var intents);
+                Motions.Apply(ref states, clips.AsNativeArray().AsReadOnlySpan(), ref intents, inertialized, request);
                 driver = new MotionDriver { Active = request.Kind, Selection = request.Selection, Idle = request.Idle };
             }
 

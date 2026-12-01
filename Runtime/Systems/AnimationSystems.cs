@@ -94,27 +94,27 @@ namespace SA
             [NativeDisableParallelForRestriction] public ComponentLookup<PostTransformMatrix> PostTransforms;
             [ReadOnly] public ComponentLookup<PoseDriven> Driven;
 
-            void Execute(in Rig rig, in TimeScale scale, in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in DynamicBuffer<ClipState> states, in DynamicBuffer<BoneEntity> bones, ref TransitionIntent intent, ref DynamicBuffer<BoneTransition> transitions)
+            void Execute(in Rig rig, in TimeScale scale, in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in DynamicBuffer<ClipState> states, in DynamicBuffer<BoneEntity> bones, ref DynamicBuffer<TransitionIntent> intents, ref DynamicBuffer<BoneTransition> transitions)
             {
                 if (!rig.Value.IsCreated)
                     return;
                 ref var blob = ref rig.Value.Value;
                 var view = states.AsNativeArray().AsReadOnlySpan();
+                var maskView = masks.AsNativeArray().AsReadOnlySpan();
+                var pending = intents.AsNativeArray().AsReadOnlySpan();
                 var delta = math.abs(DeltaTime * scale.Value);
-                var begin = intent.Pending;
-                var elapsed = begin ? 0f : intent.Elapsed;
                 var count = math.min(math.min(bones.Length, blob.Bones.Length), transitions.Length);
                 for (var b = 0; b < count; b++)
                 {
                     var entity = bones[b].Value;
                     if (!Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
                         continue;
-                    var destination = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), masks.AsNativeArray().AsReadOnlySpan(), view, b);
-                    var pose = Inertial.Step(ref transitions.ElementAt(b), destination, begin, intent.Seconds, elapsed, delta);
+                    var destination = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), maskView, view, b);
+                    var begin = Inertial.Begins(pending, maskView, b, out var seconds);
+                    var pose = Inertial.Step(ref transitions.ElementAt(b), destination, begin, seconds, delta);
                     BoneWrite.Apply(entity, pose, ref Transforms, ref PostTransforms);
                 }
-                intent.Pending = false;
-                intent.Elapsed = math.min(elapsed + delta, intent.Seconds);
+                Inertial.Consume(ref intents);
             }
         }
     }

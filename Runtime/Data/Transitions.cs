@@ -3,11 +3,13 @@ using Unity.Entities;
 
 namespace SA
 {
-    public struct TransitionIntent : IComponentData
+    [InternalBufferCapacity(1)]
+    public struct TransitionIntent : IBufferElementData
     {
+        public byte Layer;
+        public MaskId Mask;
         public RequestState Request;
         public float Seconds;
-        public float Elapsed;
         public bool Pending;
     }
 
@@ -16,5 +18,6 @@ namespace SA
     {
         public PoseHistory History;
         public PoseTransition Offset;
+        public float Elapsed;
     }
 }

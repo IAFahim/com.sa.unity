@@ -209,7 +209,7 @@ namespace SA.Editor
                     bones.Add(new BoneEntity { Value = bone });
                 if (authoring.Inertialize)
                 {
-                    AddComponent<TransitionIntent>(entity);
+                    AddBuffer<TransitionIntent>(entity);
                     AddBuffer<BoneTransition>(entity).Resize(boneEntities.Length, NativeArrayOptions.ClearMemory);
                 }
             }

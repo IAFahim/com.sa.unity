@@ -79,13 +79,13 @@ Both engines skin through the same vertex function.
 Transitions without transition clips
 ------------------------------------
 
-Tick `Inertialize` on a CPU `RigAuthoring`. The rig then carries a `TransitionIntent` and one `BoneTransition` per bone (about 208 bytes each).
+Tick `Inertialize` on a CPU `RigAuthoring`. The rig then carries a `TransitionIntent` buffer (one entry per layer that has asked for a transition) and one `BoneTransition` per bone (about 212 bytes each).
 
 ```csharp
-TransitionPlayback.Play(ref states, ref intent, key: 7, Names.Clip(assets, "Run"), seconds: 0.3f, PlayOptions.Default);
+TransitionPlayback.Play(ref states, ref intents, key: 7, Names.Clip(assets, "Run"), seconds: 0.3f, PlayOptions.Default);
 ```
 
-A new key cuts to the destination and the pose then decays from where it was. The same key again only updates speed and weights, so calling it every frame is correct. Reusing a key for a different clip set returns `RequestDecision.Misuse` and changes nothing. `TransitionPlayback.Blend` takes the same arguments plus weights, so locomotion blends keep working inside one request. GPU rigs do not support this yet.
+A new key cuts to the destination and the pose then decays from where it was. Each layer keeps its own request, and a switch smooths only the bones its mask covers, so an upper-body clip change leaves the legs alone. `TransitionPlayback.Inertialize` smooths the whole body from where it is now, for example when physics hands a ragdoll back. The blend runs on the character's clock (frame time x `TimeScale`), so a slowed or paused character keeps its blend in step with its clips. The same key again only updates speed and weights, so calling it every frame is correct. Reusing a key for a different clip set returns `RequestDecision.Misuse` and changes nothing. `TransitionPlayback.Blend` takes the same arguments plus weights, so locomotion blends keep working inside one request. GPU rigs do not support this yet.
 
 Limits
 ------
