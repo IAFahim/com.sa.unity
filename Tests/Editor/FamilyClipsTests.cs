@@ -1073,10 +1073,12 @@ namespace SA.Tests
             }
         }
 
-        [Test]
-        public void APropOnTheHumanoidRootStaysPutWhileRootMotionMovesTheBody()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void APropOnTheHumanoidRootFollowsTheAnimatorsRootMotionSetting(bool applyRootMotion)
         {
             var rig = HumanoidRig(0.5f, out var avatar);
+            rig.GetComponent<Animator>().applyRootMotion = applyRootMotion;
             var prop = new GameObject("Dagger").transform;
             prop.SetParent(rig.transform, false);
             prop.localPosition = new Vector3(0.2f, 1f, 0.1f);
@@ -1095,14 +1097,20 @@ namespace SA.Tests
                 var h = skeleton.IndexOf(hips);
                 var last = value.FrameCount - 1;
                 Assert.Greater(Mathf.Abs(value.Samples[last * count + h].Position.z - value.Samples[h].Position.z), 0.1f, "the clip should carry the body forward");
+                var travel = 0f;
                 for (var f = 0; f <= last; f++)
                 {
+                    rig.transform.SetPositionAndRotation(Vector3.zero, UnityEngine.Quaternion.identity);
+                    clip.SampleAnimation(rig, clip.length * f / last);
                     var pose = value.Samples[f * count + p];
-                    Assert.AreEqual(0.2f, pose.Position.x, 1e-4f, "frame " + f);
-                    Assert.AreEqual(1f, pose.Position.y, 1e-4f, "frame " + f);
-                    Assert.AreEqual(0.1f, pose.Position.z, 1e-4f, "frame " + f);
+                    Assert.Less(Vector3.Distance(prop.position, (Vector3)pose.Position), 1e-3f, "frame " + f);
                     Assert.AreEqual(1f, Mathf.Abs(pose.Rotation.value.w), 1e-4f, "frame " + f);
+                    travel = Mathf.Max(travel, Mathf.Abs(pose.Position.z - 0.1f));
                 }
+                if (applyRootMotion)
+                    Assert.Greater(travel, 0.1f, "root motion should carry the prop");
+                else
+                    Assert.Less(travel, 1e-4f, "the prop should stay put");
             }
             finally
             {

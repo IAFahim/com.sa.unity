@@ -173,7 +173,7 @@ namespace SA.Editor
         {
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
-            Feed(ref hasher, "SA.Clip.10");
+            Feed(ref hasher, "SA.Clip.11");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -677,6 +677,9 @@ namespace SA.Editor
 
         static bool[] Carriers(AnimationClip clip, Transform animationRoot, Transform[] mapped, bool[] top)
         {
+            var animator = animationRoot.GetComponent<Animator>();
+            if (animator != null && animator.applyRootMotion)
+                return top;
             var animated = new List<Transform>();
             foreach (var binding in AnimationUtility.GetCurveBindings(clip))
             {
@@ -687,7 +690,6 @@ namespace SA.Editor
                 if (animationRoot.Find(binding.path) is { } bone)
                     animated.Add(bone);
             }
-            var animator = animationRoot.GetComponent<Animator>();
             if (clip.isHumanMotion && animator != null && animator.avatar != null && animator.avatar.isHuman)
                 foreach (var human in animator.avatar.humanDescription.human)
                     if (Find(animationRoot, human.boneName) is { } bone)
