@@ -118,6 +118,35 @@ namespace SA.Tests
             }
         }
 
+        [Test]
+        public void DuplicateClipsInSameNamedFoldersOfDifferentBranchesStayDistinct()
+        {
+            var folderName = "SA_DuplicateNameTests_" + System.Guid.NewGuid().ToString("N");
+            var root = "Assets/" + folderName;
+            UnityEditor.AssetDatabase.CreateFolder("Assets", folderName);
+            try
+            {
+                var generic = UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(root, "FBX")), "01_Attack_Speed"));
+                var humanoid = UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(root, "Humanoid")), "01_Attack_Speed"));
+                var rig = Own(new GameObject("Dual Sword")).AddComponent<RigAuthoring>();
+                var first = Own(new AnimationClip { name = "Attack_Speed_End" });
+                var a = ClipInAsset(generic + "/Attack_Speed_End.anim", "Attack_Speed_End");
+                var b = ClipInAsset(humanoid + "/Attack_Speed_End.anim", "Attack_Speed_End");
+                var clips = new List<AnimationClip> { first, a, b };
+                var names = new HashSet<string>();
+                foreach (var clip in clips)
+                    Assert.IsTrue(names.Add(AnimationDiscovery.Name(rig, clip, clips)));
+                Assert.AreEqual("Attack_Speed_End", AnimationDiscovery.Name(rig, first, clips));
+                Assert.AreEqual("Attack_Speed_End@01_Attack_Speed/Attack_Speed_End", AnimationDiscovery.Name(rig, a, clips));
+                Assert.AreEqual(AnimationDiscovery.Name(rig, b, clips), AnimationDiscovery.Name(rig, b, clips));
+                Assert.LessOrEqual(AnimationDiscovery.Name(rig, b, clips).Length, 60);
+            }
+            finally
+            {
+                UnityEditor.AssetDatabase.DeleteAsset(root);
+            }
+        }
+
         static AnimationClip ClipInAsset(string path, string name)
         {
             UnityEditor.AssetDatabase.CreateAsset(new AnimationClip(), path);

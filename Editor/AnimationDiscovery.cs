@@ -139,12 +139,25 @@ namespace SA.Editor
             if (first == clip)
                 return clip.name;
             var path = AssetDatabase.GetAssetPath(clip);
-            var label = string.IsNullOrEmpty(path) ? clip.GetEntityId().GetHashCode().ToString() : Path.GetFileName(Path.GetDirectoryName(path)) + "/" + Path.GetFileNameWithoutExtension(path);
-            var name = clip.name + "@" + label;
-            if (name.Length <= 60)
+            var name = Labelled(clip, path);
+            var shared = false;
+            foreach (var candidate in clips)
+            {
+                if (candidate == clip)
+                    break;
+                if (candidate != first && candidate.name == clip.name && Labelled(candidate, AssetDatabase.GetAssetPath(candidate)) == name)
+                {
+                    shared = true;
+                    break;
+                }
+            }
+            if (!shared && name.Length <= 60)
                 return name;
-            return name.Substring(0, 50) + "_" + Identity(clip, path).ToString().Substring(0, 8);
+            return (name.Length > 50 ? name.Substring(0, 50) : name) + "_" + Identity(clip, path).ToString().Substring(0, 8);
         }
+
+        static string Labelled(AnimationClip clip, string path) =>
+            clip.name + "@" + (string.IsNullOrEmpty(path) ? clip.GetEntityId().GetHashCode().ToString() : Path.GetFileName(Path.GetDirectoryName(path)) + "/" + Path.GetFileNameWithoutExtension(path));
 
         static Hash128 Identity(AnimationClip clip, string path) =>
             AssetDatabase.TryGetGUIDAndLocalFileIdentifier(clip, out var guid, out long localId)
