@@ -320,9 +320,23 @@ namespace SA.Editor
                 var parent = skeleton[i].parent;
                 frames[i] = parents[i] < 0 && parent != null ? (quaternion)(rootRotation * parent.rotation) : quaternion.identity;
             }
+            var partners = MirrorPairs.Find(root, skeleton, out var centre);
+            var flat = new int[count];
+            for (var i = 0; i < count; i++)
+                flat[i] = partners[i] == i && !centre[i] ? FlatAxis(skeleton[i]) : -1;
             var table = new BoneMirror[count];
-            Mirroring.Build(parents, rests, frames, MirrorPairs.Find(root, skeleton), table);
+            Mirroring.Build(parents, rests, frames, partners, table, flat);
             return table;
+        }
+
+        static int FlatAxis(Transform bone)
+        {
+            var filter = bone.GetComponent<MeshFilter>();
+            if (filter == null || filter.sharedMesh == null)
+                return -1;
+            var size = Vector3.Scale(filter.sharedMesh.bounds.size, bone.lossyScale);
+            size = new Vector3(Mathf.Abs(size.x), Mathf.Abs(size.y), Mathf.Abs(size.z));
+            return size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
         }
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)

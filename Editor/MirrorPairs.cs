@@ -20,10 +20,11 @@ namespace SA.Editor
             return SideLetter.Replace(name, m => m.Value switch { "L" => "R", "R" => "L", "l" => "r", _ => "l" });
         }
 
-        public static int[] Find(Transform root, List<Transform> skeleton)
+        public static int[] Find(Transform root, List<Transform> skeleton, out bool[] centre)
         {
             var count = skeleton.Count;
             var partners = new int[count];
+            centre = new bool[count];
             var index = new Dictionary<Transform, int>(count);
             var byName = new Dictionary<string, int>(count);
             for (var b = 0; b < count; b++)
@@ -70,6 +71,7 @@ namespace SA.Editor
                 if (Mathf.Abs(positions[b].x) <= tolerance)
                 {
                     partners[b] = b;
+                    centre[b] = true;
                     continue;
                 }
                 var reflected = new Vector3(-positions[b].x, positions[b].y, positions[b].z);
@@ -93,6 +95,9 @@ namespace SA.Editor
                 if (best >= 0)
                     Pair(partners, b, best);
             }
+            for (var b = 0; b < count; b++)
+                if (partners[b] < 0)
+                    partners[b] = b;
             return partners;
         }
 

@@ -46,6 +46,15 @@ namespace SA.Tests
             return clip;
         }
 
+        [TestCase(typeof(Animator))]
+        [TestCase(typeof(MeshFilter))]
+        [TestCase(typeof(Renderer))]
+        [TestCase(typeof(SkinnedMeshRenderer))]
+        public void UnityTypesTheBakersLookUpAreRegistered(System.Type type)
+        {
+            Assert.DoesNotThrow(() => TypeManager.GetTypeIndex(type));
+        }
+
         [Test]
         public void SkeletonWithoutSkinsIncludesAllDescendantsAndOrdersParentsFirst()
         {
