@@ -81,13 +81,15 @@ Both engines skin through the same vertex function.
 Transitions without transition clips
 ------------------------------------
 
-Tick `Inertialize` on a `RigAuthoring`. The rig then carries a `TransitionIntent` buffer (one entry per layer that has asked for a transition). A CPU rig adds one `BoneTransition` per bone (about 212 bytes each). A GPU rig adds one `GpuBoneTransition` per bone (about 330 bytes each) and the clip states of its last two frames; a Burst job computes each bone's decaying offset just before skinning, and the compute kernel adds it to the evaluated pose, so a switching character stays on the GPU. Because the offset is computed from the clip states about to be drawn, a request made anywhere before rendering, even after the simulation group, is smoothed on the frame it first shows.
+Tick `Inertialize` on a `RigAuthoring`. The rig then carries a `TransitionIntent` buffer (one entry per layer that has asked for a transition). A CPU rig adds one `BoneTransition` per bone (248 bytes each). A GPU rig adds one `GpuBoneTransition` per bone (280 bytes each) and the clip states of its last two frames; a Burst job computes each bone's decaying offset just before skinning, and the compute kernel adds it to the evaluated pose, so a switching character stays on the GPU. Because the offset is computed from the clip states about to be drawn, a request made anywhere before rendering, even after the simulation group, is smoothed on the frame it first shows.
 
 ```csharp
 TransitionPlayback.Play(ref states, ref intents, key: 7, Names.Clip(assets, "Run"), seconds: 0.3f, PlayOptions.Default);
 ```
 
 A new key cuts to the destination and the pose then decays from where it was. Each layer keeps its own request, and a switch smooths only the bones its mask covers, so an upper-body clip change leaves the legs alone. `TransitionPlayback.Inertialize` smooths the whole body from where it is now, for example when physics hands a ragdoll back. The blend runs on the character's clock (frame time x `TimeScale`), so a slowed or paused character keeps its blend in step with its clips. The same key again only updates speed and weights, so calling it every frame is correct. Reusing a key for a different clip set returns `RequestDecision.Misuse` and changes nothing. `TransitionPlayback.Blend` takes the same arguments plus weights, so locomotion blends keep working inside one request.
+
+How long to blend. An inertialized switch eases in and out, so halfway through it moves about 1.9 times as fast as a linear cross-fade of the same length. The new clip also plays at full speed from the first frame instead of fading in. To move about as fast as a Unity cross-fade, give it about 1.9 times the cross-fade's length. Measured on the Vex dual sword pack (2 characters, 14 switches, GPU path, `run_pack.py --transitions`), against the rule "no switch moves a bone faster in one frame than Unity's cross-fade or the clips' own motion nearby": SA at 0.5625 s beside Unity's 0.3 s passed 11 of 14 switches, and SA at 0.3 s passed 8. The three that still fail are switches where the new clip itself moves that fast in its first frames. Each bone's translation offset decays in rig space, held to its parent's pose at the switch, so a prop far from its parent (a thrown sword) flies straight back instead of swinging with the arm.
 
 Limits
 ------
