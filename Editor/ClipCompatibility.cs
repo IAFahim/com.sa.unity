@@ -28,7 +28,10 @@ namespace SA.Editor
             _ => string.Empty
         };
 
-        public static bool Differs(in BonePose a, in BonePose b) =>
-            math.abs(math.dot(a.Rotation.value, b.Rotation.value)) < RotationDot || math.lengthsq(a.Position - b.Position) > PositionSquared;
+        public static bool Differs(in BonePose a, in BonePose b) => Turns(a, b) || Shifts(a.Position, b.Position);
+
+        public static bool Turns(in BonePose a, in BonePose b) => math.abs(math.dot(a.Rotation.value, b.Rotation.value)) < RotationDot;
+
+        public static bool Shifts(float3 a, float3 b) => math.lengthsq(a - b) > PositionSquared;
     }
 }
