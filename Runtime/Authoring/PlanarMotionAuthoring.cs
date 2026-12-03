@@ -20,12 +20,14 @@ namespace SA
     {
         [Tooltip("Start with this motion enabled. Gameplay or a timeline enables and disables it at runtime.")]
         public bool StartEnabled = true;
-        [Tooltip("One clip per point. The clip nearest the current value plays, with no blending.")]
+        [Tooltip("One clip per point. The clip nearest the current value plays, or with Blend on the nearby points by weight.")]
         public List<PlanarMotionEntry> Clips = new List<PlanarMotionEntry>();
         [Tooltip("The starting value. Gameplay or a timeline writes PlanarMotion.Value at runtime.")]
         public Vector2 Value;
         [Tooltip("The value must move this much closer to another clip before the motion switches.")]
         public float Hysteresis = 0.25f;
+        [Tooltip("Blend the nearby clips by weight with the same weights as a Unity 2D Freeform Cartesian blend tree, instead of switching to the nearest. Their cycles stay in step. Hysteresis is not used while this is on.")]
+        public bool Blend;
         public MotionPlayback Playback = MotionPlayback.Default;
 
         public void CollectClips(List<AnimationClip> clips)

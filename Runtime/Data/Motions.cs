@@ -38,6 +38,7 @@ namespace SA
         public MotionKind Active;
         public int Selection;
         public bool Idle;
+        public bool Blended;
     }
 
     public struct SingleMotion : IComponentData, IEnableableComponent
@@ -53,6 +54,7 @@ namespace SA
     {
         public float Value;
         public float Hysteresis;
+        public bool Blend;
         public MotionPlayback Playback;
     }
 
@@ -68,6 +70,7 @@ namespace SA
     {
         public float2 Value;
         public float Hysteresis;
+        public bool Blend;
         public MotionPlayback Playback;
     }
 
@@ -86,6 +89,7 @@ namespace SA
         public float IdleSpeed;
         public float SpeedHysteresis;
         public float AngleHysteresis;
+        public bool Blend;
         public MotionPlayback Playback;
     }
 

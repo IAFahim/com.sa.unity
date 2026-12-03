@@ -21,12 +21,14 @@ namespace SA
         public AnimationClip ForwardLeft;
         [Tooltip("The speed the heading clips were authored at, in metres per second. Used by Match Rate.")]
         public float ReferenceSpeed = 1.4f;
-        [Tooltip("Below this speed the idle clip plays.")]
+        [Tooltip("Below this speed the idle clip plays. Not used while Blend is on.")]
         public float IdleSpeed = 0.2f;
-        [Tooltip("Speed must rise this far above Idle Speed before the character leaves idle.")]
+        [Tooltip("Speed must rise this far above Idle Speed before the character leaves idle. Not used while Blend is on.")]
         public float SpeedHysteresis = 0.1f;
-        [Tooltip("Radians the heading must move past a sector boundary before the clip switches.")]
+        [Tooltip("Radians the heading must move past a sector boundary before the clip switches. Not used while Blend is on.")]
         public float AngleHysteresis = 0.2f;
+        [Tooltip("Blend the two headings around the direction and the idle by speed, with the same weights as a Unity 2D Simple Directional blend tree, instead of switching clips. Each heading sits at Reference Speed, the idle at the centre. Works with 8, 4 or 2 headings; where two neighbouring headings are half a turn or more apart, each blends by its share of the velocity.")]
+        public bool Blend;
         public MotionPlayback Playback = MotionPlayback.Default;
 
         public AnimationClip[] Headings => new[] { Forward, ForwardRight, Right, BackRight, Back, BackLeft, Left, ForwardLeft };

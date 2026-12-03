@@ -195,6 +195,20 @@ namespace SA.Tests
         }
 
         [Test]
+        public void SyncedBlendCycleLastsTheWeightedAverageOfTheClipLengthsLikeAUnityBlendTree()
+        {
+            var states = States();
+            var clips = new[] { TestRigs.Clip(rig, 0), TestRigs.Clip(rig, 1) };
+            Playback.Blend(ref states, clips, new[] { 0.5f, 0.5f }, 0f, PlayOptions.Default);
+            var cycle = 0.5f * rig.Clips[0].Value.Value.Duration + 0.5f * rig.Clips[1].Value.Value.Duration;
+            Assert.Greater(rig.Clips[1].Value.Value.Duration, rig.Clips[0].Value.Value.Duration * 1.5f);
+            Playback.Step(ref states, rig.Clips, cycle * 0.25f);
+            Assert.AreEqual(2, states.Length);
+            foreach (var state in states)
+                Assert.AreEqual(0.25f, state.Phase, 1e-5f);
+        }
+
+        [Test]
         public void EvaluationIgnoresStateOrder()
         {
             var a = States();

@@ -161,6 +161,100 @@ namespace SA.Tests
             Assert.AreEqual(1.5f, States(entity)[0].Speed, 1e-5f, "speed matching scales the rate by 1.5 / 1");
         }
 
+        float WeightOf(Entity entity, int clip)
+        {
+            var total = 0f;
+            foreach (var state in States(entity))
+                if (state.Clip.Is(TestRigs.Clip(rig, clip)))
+                    total += state.Weight * state.Fade;
+            return total;
+        }
+
+        [Test]
+        public void LinearBlendWeighsTheTwoThresholdsAroundTheValueAndFollowsItWithoutNewTransitions()
+        {
+            var entity = Character(true);
+            Linear(entity, 0.5f);
+            var motion = manager.GetComponentData<LinearMotion>(entity);
+            motion.Blend = true;
+            manager.SetComponentData(entity, motion);
+            Tick();
+            Assert.AreEqual(2, States(entity).Length);
+            Assert.AreEqual(0.75f, WeightOf(entity, 0), 1e-5f);
+            Assert.AreEqual(0.25f, WeightOf(entity, 1), 1e-5f);
+            foreach (var state in States(entity))
+                Assert.IsTrue(state.Synced && state.Wrap == Wrap.Loop);
+            Assert.IsTrue(Pending(entity), "entering the blend is inertialized");
+            var intents = manager.GetBuffer<TransitionIntent>(entity);
+            Inertial.Consume(ref intents);
+            Linear(entity, 1.5f);
+            Tick();
+            Assert.AreEqual(2, States(entity).Length);
+            Assert.AreEqual(0.25f, WeightOf(entity, 0), 1e-5f);
+            Assert.AreEqual(0.75f, WeightOf(entity, 1), 1e-5f);
+            Assert.IsFalse(Pending(entity), "moving inside the blend starts no transition");
+            Assert.IsTrue(manager.GetComponentData<MotionDriver>(entity).Blended);
+            motion = manager.GetComponentData<LinearMotion>(entity);
+            motion.Blend = false;
+            manager.SetComponentData(entity, motion);
+            Tick();
+            Assert.AreEqual(1, States(entity).Length, "turning Blend off goes back to one clip");
+            Assert.IsTrue(States(entity)[0].Clip.Is(TestRigs.Clip(rig, 1)));
+            Assert.IsTrue(Pending(entity), "leaving the blend is inertialized");
+        }
+
+        Entity DirectionalBlend(ClipId idle, params int[] clipPerHeading)
+        {
+            var entity = Character(true);
+            manager.AddComponentData(entity, new DirectionalMotion { Velocity = new float2(0f, 1f), Idle = idle, Blend = true, Playback = MotionPlayback.Default });
+            var headings = manager.AddBuffer<DirectionalMotionClip>(entity);
+            for (var i = 0; i < 8; i++)
+                headings.Add(new DirectionalMotionClip { Clip = clipPerHeading[i] < 0 ? ClipId.None : TestRigs.Clip(rig, clipPerHeading[i]), ReferenceSpeed = 2f });
+            return entity;
+        }
+
+        static float2 Heading(float degrees, float speed) => new float2(math.sin(math.radians(degrees)), math.cos(math.radians(degrees))) * speed;
+
+        [Test]
+        public void DirectionalBlendCrossesAHeadingWithoutATransition()
+        {
+            var entity = DirectionalBlend(ClipId.None, 0, 1, 0, -1, -1, -1, -1, -1);
+            Tick();
+            Assert.IsTrue(Pending(entity), "entering the blend is inertialized");
+            var intents = manager.GetBuffer<TransitionIntent>(entity);
+            Inertial.Consume(ref intents);
+            var previous = -1f;
+            for (var degrees = 30; degrees <= 60; degrees += 1)
+            {
+                SetVelocity(entity, Heading(degrees, 2f));
+                Tick();
+                Assert.IsFalse(Pending(entity), "no transition at " + degrees + " degrees");
+                Assert.AreEqual(2, States(entity).Length, "the same states at " + degrees + " degrees");
+                Assert.AreEqual(1f, WeightOf(entity, 0) + WeightOf(entity, 1), 1e-4f);
+                if (previous >= 0f)
+                    Assert.Less(math.abs(WeightOf(entity, 1) - previous), 0.06f, "forward-right weight jumps at " + degrees + " degrees");
+                previous = WeightOf(entity, 1);
+            }
+            SetVelocity(entity, Heading(45f, 2f));
+            Tick();
+            Assert.AreEqual(1f, WeightOf(entity, 1), 1e-4f);
+        }
+
+        [Test]
+        public void DirectionalBlendMixesTheIdleBySpeed()
+        {
+            var entity = DirectionalBlend(TestRigs.Clip(rig, 0), -1, 1, -1, -1, -1, -1, -1, -1);
+            SetVelocity(entity, Heading(45f, 1.5f));
+            Tick();
+            Assert.AreEqual(0.75f, WeightOf(entity, 1), 1e-4f, "three quarters of the reference speed along the heading");
+            Assert.AreEqual(0.25f, WeightOf(entity, 0), 1e-4f, "the rest is idle");
+            Assert.IsFalse(manager.GetComponentData<MotionDriver>(entity).Idle);
+            SetVelocity(entity, Heading(45f, 0.4f));
+            Tick();
+            Assert.AreEqual(0.8f, WeightOf(entity, 0), 1e-4f);
+            Assert.IsTrue(manager.GetComponentData<MotionDriver>(entity).Idle, "mostly idle reads as idle");
+        }
+
         void SetVelocity(Entity entity, float2 velocity)
         {
             var motion = manager.GetComponentData<DirectionalMotion>(entity);
