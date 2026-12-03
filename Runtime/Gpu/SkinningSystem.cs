@@ -46,6 +46,11 @@ namespace SA
             changedSkins = GetEntityQuery(ComponentType.ReadOnly<Skin>());
             changedSkins.SetChangedVersionFilter(ComponentType.ReadOnly<Skin>());
             RequireForUpdate(skins);
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+            {
+                Enabled = false;
+                return;
+            }
             if (!SystemInfo.supportsComputeShaders)
             {
                 Debug.LogWarning("SA: compute shaders are unsupported on this device; skinned meshes render in bind pose.");

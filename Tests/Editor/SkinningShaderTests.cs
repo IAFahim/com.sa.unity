@@ -50,6 +50,7 @@ namespace SA.Tests
         [Test]
         public void NonuniformBlendedShaderMatchesPositionNormalAndTangentReference()
         {
+            TestRigs.RequireGpu();
             var a = float4x4.TRS(new float3(.1f, -.3f, .2f), quaternion.EulerXYZ(.2f, -.3f, .4f), new float3(2f, .5f, 1.2f));
             var b = float4x4.TRS(new float3(-.4f, .1f, .3f), quaternion.EulerXYZ(-.1f, .4f, -.2f), new float3(.7f, 1.8f, .4f));
             var palette = new[] { float4x4.identity, a, b };
@@ -77,6 +78,7 @@ namespace SA.Tests
         [Test]
         public void SingularPaletteKeepsFiniteUnitNormalAndTangent()
         {
+            TestRigs.RequireGpu();
             var singular = float4x4.Scale(new float3(0, 0, 1));
             var actual = Dispatch(new[] { float4x4.identity, singular }, new uint4(0, 0, 65535, 0),
                 new float3(1, 2, 3), new float3(0, 1, 0), new float3(1, 0, 0));
@@ -88,6 +90,7 @@ namespace SA.Tests
         [Test]
         public void ZeroBindingLeavesAnUnskinnedVertexUnchanged()
         {
+            TestRigs.RequireGpu();
             var position = new float3(.3f, -.2f, .5f);
             var actual = Dispatch(new[] { float4x4.identity }, default, position, new float3(0, 1, 0), new float3(1, 0, 0), 0);
             Near(actual[0].xyz, position);

@@ -49,6 +49,8 @@ namespace SA.Tests
 
         public static void RequireGpu()
         {
+            if (UnityEngine.SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                Assert.Ignore("no graphics device (-nographics): compute shaders do not run");
             if (!UnityEngine.SystemInfo.supportsComputeShaders)
                 Assert.Ignore("compute shaders unavailable");
             RequireReliableReadback();

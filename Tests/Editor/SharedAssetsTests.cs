@@ -312,6 +312,7 @@ namespace SA.Tests
         [Test]
         public void ReorderedSharedClipsHaveIndependentCpuAndGpuPlayback()
         {
+            TestRigs.RequireGpu();
             using var rig = TestRigs.Build();
             using var world = new World("SA.Independent");
             var manager = world.EntityManager;
