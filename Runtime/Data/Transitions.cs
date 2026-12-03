@@ -1,5 +1,6 @@
 using SA.Motion.Inertialization;
 using Unity.Entities;
+using Unity.Mathematics;
 
 namespace SA
 {
@@ -19,6 +20,7 @@ namespace SA
         public PoseHistory History;
         public PoseTransition Offset;
         public float Elapsed;
+        public float3x3 Frame;
     }
 
     [InternalBufferCapacity(0)]
@@ -26,6 +28,7 @@ namespace SA
     {
         public PoseTransition Offset;
         public float Elapsed;
+        public float3x3 Frame;
         public BonePose Added;
         public BonePose Latest;
         public BonePose Before;

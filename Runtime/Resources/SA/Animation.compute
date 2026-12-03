@@ -129,12 +129,19 @@ void EvaluatePose(uint3 id : SV_DispatchThreadID)
     for (uint bone = 0; bone < instance.BoneCount; bone++)
     {
         BonePose pose = EvaluateBone(instance, bone);
+        float3 shift = float3(0.0, 0.0, 0.0);
         if (bone < instance.OffsetCount)
-            pose = OffsetPose(pose, _Offsets[instance.OffsetBase + bone]);
+        {
+            BonePose offset = _Offsets[instance.OffsetBase + bone];
+            shift = offset.Position;
+            offset.Position = float3(0.0, 0.0, 0.0);
+            pose = OffsetPose(pose, offset);
+        }
         Affine local = AffineFromPose(pose);
         int parent = _Bones[instance.BoneBase + bone].Parent;
         if (parent >= 0)
             local = MulAffine(_Poses[instance.PoseBase + (uint)parent], local);
+        local.C3.xyz += shift;
         _Poses[instance.PoseBase + bone] = local;
     }
 }

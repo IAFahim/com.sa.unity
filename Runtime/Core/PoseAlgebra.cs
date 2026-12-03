@@ -80,6 +80,8 @@ namespace SA
             };
         }
 
+        public static float3x3 Linear(in BonePose pose) => math.mul(new float3x3(pose.Rotation), float3x3.Scale(pose.Scale));
+
         public static float3x4 Affine(in BonePose pose)
         {
             var rotation = new float3x3(pose.Rotation);
