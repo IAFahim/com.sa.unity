@@ -106,17 +106,22 @@ namespace SA
                 var delta = math.abs(DeltaTime * scale.Value);
                 var count = math.min(math.min(bones.Length, blob.Bones.Length), transitions.Length);
                 var beginning = Inertial.AnyPending(pending);
-                var drawn = new NativeArray<float3x3>(count, Allocator.Temp);
+                var tracking = beginning;
+                for (var b = 0; !tracking && b < count; b++)
+                    tracking = Inertial.Blending(transitions[b]);
+                var drawn = new NativeArray<float3x3>(tracking ? count : 0, Allocator.Temp);
                 var outgoing = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
                 for (var b = 0; b < count; b++)
                 {
                     var parent = blob.Bones[b].Parent;
                     var linked = parent >= 0 && parent < b;
-                    var parentNow = linked ? drawn[parent] : float3x3.identity;
+                    var parentNow = tracking && linked ? drawn[parent] : float3x3.identity;
                     var parentBefore = beginning && linked ? outgoing[parent] : float3x3.identity;
                     var entity = bones[b].Value;
                     if (!Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
                     {
+                        if (!tracking)
+                            continue;
                         var held = Transforms.HasComponent(entity) ? Transforms[entity] : LocalTransform.Identity;
                         var linear = PoseAlgebra.Linear(new BonePose { Position = held.Position, Rotation = held.Rotation, Scale = held.Scale });
                         drawn[b] = math.mul(parentNow, linear);
@@ -131,7 +136,8 @@ namespace SA
                     var begin = Inertial.Begins(pending, maskView, b, out var seconds);
                     var pose = Inertial.Step(ref transition, destination, begin, seconds, delta, parentBefore, parentNow);
                     BoneWrite.Apply(entity, pose, ref Transforms, ref PostTransforms);
-                    drawn[b] = math.mul(parentNow, PoseAlgebra.Linear(pose));
+                    if (tracking)
+                        drawn[b] = math.mul(parentNow, PoseAlgebra.Linear(pose));
                 }
                 Inertial.Consume(ref intents);
             }

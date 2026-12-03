@@ -23,6 +23,8 @@ namespace SA
             Scale = Conversions.ToUnity(pose.Scale)
         };
 
+        public static bool Blending(in BoneTransition bone) => bone.Elapsed < Length(bone.Offset);
+
         public static float Length(in PoseTransition offset) =>
             math.max(offset.Position.Decay.Duration, math.max(offset.Rotation.Decay.Duration, offset.LogScale.Decay.Duration));
 
