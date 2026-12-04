@@ -5,6 +5,7 @@ using Unity.Entities;
 using Unity.Mathematics;
 using HeadingClip = SA.Animation.ClipIndex;
 using Select = SA.Animation.MotionSelect;
+using Weigh = SA.Animation.MotionBlend;
 using Rate = SA.Animation.PlayRate;
 using Planar2 = SA.Motion.Numerics.Float2;
 
@@ -22,11 +23,14 @@ namespace SA
         public bool Synced;
         public bool TimeDriven;
         public float Time;
+        public bool Blended;
+        public int Count;
     }
 
     public static class Motions
     {
         public const int MaxEntries = 64;
+        public const int MaxBlendEntries = MaxEntries + 1;
 
         public static uint Key(MotionKind kind, ClipId clip) => math.hash(new uint2((uint)kind, clip.Index)) | 1u;
 
@@ -82,6 +86,117 @@ namespace SA
             if (selection < 0)
                 return default;
             return Looping(MotionKind.Directional, clips[selection].Clip, selection, in motion.Playback, Matched(motion.Playback, speed, clips[selection].ReferenceSpeed));
+        }
+
+        public static MotionRequest LinearBlend(in LinearMotion motion, ReadOnlySpan<LinearMotionClip> clips, Span<ClipId> ids, Span<float> weights)
+        {
+            var count = math.min(clips.Length, MaxEntries);
+            Span<float> thresholds = stackalloc float[count];
+            for (var i = 0; i < count; i++)
+                thresholds[i] = clips[i].Threshold;
+            Weigh.Linear(thresholds, motion.Value, weights.Slice(0, count));
+            var reference = 0f;
+            for (var i = 0; i < count; i++)
+            {
+                ids[i] = clips[i].Clip;
+                reference += weights[i] * clips[i].ReferenceSpeed;
+            }
+            return Blended(MotionKind.Linear, ids, weights, count, ClipId.None, 0f, in motion.Playback, math.abs(motion.Value), reference);
+        }
+
+        public static MotionRequest PlanarBlend(in PlanarMotion motion, ReadOnlySpan<PlanarMotionClip> clips, Span<ClipId> ids, Span<float> weights)
+        {
+            var count = math.min(clips.Length, MaxEntries);
+            Span<Planar2> points = stackalloc Planar2[count];
+            for (var i = 0; i < count; i++)
+                points[i] = new Planar2(clips[i].Position.x, clips[i].Position.y);
+            Weigh.Planar(points, new Planar2(motion.Value.x, motion.Value.y), weights.Slice(0, count));
+            var reference = 0f;
+            for (var i = 0; i < count; i++)
+            {
+                ids[i] = clips[i].Clip;
+                reference += weights[i] * clips[i].ReferenceSpeed;
+            }
+            return Blended(MotionKind.Planar, ids, weights, count, ClipId.None, 0f, in motion.Playback, math.length(motion.Value), reference);
+        }
+
+        public static MotionRequest DirectionalBlend(in DirectionalMotion motion, ReadOnlySpan<DirectionalMotionClip> clips, Span<ClipId> ids, Span<float> weights)
+        {
+            Span<HeadingClip> headings = stackalloc HeadingClip[Select.Headings];
+            Span<float> speeds = stackalloc float[Select.Headings];
+            for (var i = 0; i < Select.Headings; i++)
+            {
+                var present = i < clips.Length && !clips[i].Clip.IsNone;
+                headings[i] = present ? new HeadingClip(clips[i].Clip.Index) : HeadingClip.None;
+                speeds[i] = present ? clips[i].ReferenceSpeed : 0f;
+                ids[i] = present ? clips[i].Clip : ClipId.None;
+            }
+            Weigh.Directional(headings, speeds, !motion.Idle.IsNone, new Planar2(motion.Velocity.x, motion.Velocity.y), weights.Slice(0, Select.Headings), out var idle);
+            var reference = 0f;
+            for (var i = 0; i < Select.Headings; i++)
+                reference += weights[i] * speeds[i];
+            ids[Select.Headings] = motion.Idle;
+            weights[Select.Headings] = idle;
+            return Blended(MotionKind.Directional, ids, weights, Select.Headings, motion.Idle, idle, in motion.Playback, math.length(motion.Velocity), reference);
+        }
+
+        static MotionRequest Blended(MotionKind kind, ReadOnlySpan<ClipId> ids, ReadOnlySpan<float> weights, int count, ClipId idle, float idleWeight, in MotionPlayback playback, float speed, float reference)
+        {
+            var selection = -1;
+            var strongest = idle.IsNone ? -1f : idleWeight;
+            for (var i = 0; i < count; i++)
+                if (!ids[i].IsNone && weights[i] > strongest)
+                {
+                    selection = i;
+                    strongest = weights[i];
+                }
+            var clip = selection >= 0 ? ids[selection] : idle;
+            if (clip.IsNone)
+                return default;
+            return new MotionRequest
+            {
+                Kind = kind,
+                Clip = clip,
+                Selection = selection,
+                Idle = !idle.IsNone && idleWeight > 0.5f,
+                Rate = Matched(playback, speed, reference),
+                Seconds = playback.TransitionSeconds,
+                Wrap = Wrap.Loop,
+                Synced = true,
+                Blended = true,
+                Count = idle.IsNone ? count : count + 1
+            };
+        }
+
+        public static uint BlendKey(MotionKind kind, ReadOnlySpan<ClipId> ids, in PlayOptions options) =>
+            math.hash(new uint2((uint)kind, Inertial.Membership(ids, options))) | 1u;
+
+        public static void ApplyBlend(ref DynamicBuffer<ClipState> states, ref DynamicBuffer<TransitionIntent> intents, bool inertialized, bool entering, ReadOnlySpan<ClipId> ids, ReadOnlySpan<float> weights, in MotionRequest request)
+        {
+            var options = PlayOptions.Default.WithWrap(Wrap.Loop).WithSpeed(request.Rate);
+            var carried = -1f;
+            var phase = 0f;
+            if (entering)
+                foreach (var state in states)
+                    if (state.Layer == options.Layer && state.Wrap == Wrap.Loop && state.Weight * state.Fade > carried)
+                    {
+                        carried = state.Weight * state.Fade;
+                        phase = state.Phase;
+                    }
+            if (inertialized)
+                TransitionPlayback.Blend(ref states, ref intents, BlendKey(request.Kind, ids, options), ids, weights, request.Seconds, options);
+            else
+                Playback.Blend(ref states, ids, weights, request.Seconds, options);
+            if (carried < 0f)
+                return;
+            for (var i = 0; i < states.Length; i++)
+            {
+                var state = states[i];
+                if (state.Layer != options.Layer || !state.Synced || state.FadeRate < 0f)
+                    continue;
+                state.Phase = phase;
+                states[i] = state;
+            }
         }
 
         static MotionRequest Looping(MotionKind kind, ClipId clip, int selection, in MotionPlayback playback, float rate) => new MotionRequest
@@ -165,6 +280,18 @@ namespace SA
                 if (Directionals.HasComponent(entity) && Directionals.IsComponentEnabled(entity) && DirectionalClips.HasBuffer(entity))
                     Pick(MotionKind.Directional, Directionals[entity].Playback.Priority, ref kind, ref priority);
                 var current = driver.Active == kind ? driver.Selection : -1;
+                var blend = kind switch
+                {
+                    MotionKind.Linear => Linears[entity].Blend,
+                    MotionKind.Planar => Planars[entity].Blend,
+                    MotionKind.Directional => Directionals[entity].Blend,
+                    _ => false
+                };
+                if (blend)
+                {
+                    Blend(entity, kind, ref states, ref driver);
+                    return;
+                }
                 var request = kind switch
                 {
                     MotionKind.Single => Motions.Single(Singles[entity]),
@@ -181,6 +308,27 @@ namespace SA
                 var inertialized = Intents.TryGetBuffer(entity, out var intents);
                 Motions.Apply(ref states, clips.AsNativeArray().AsReadOnlySpan(), ref intents, inertialized, request);
                 driver = new MotionDriver { Active = request.Kind, Selection = request.Selection, Idle = request.Idle };
+            }
+
+            void Blend(Entity entity, MotionKind kind, ref DynamicBuffer<ClipState> states, ref MotionDriver driver)
+            {
+                Span<ClipId> ids = stackalloc ClipId[Motions.MaxBlendEntries];
+                Span<float> weights = stackalloc float[Motions.MaxBlendEntries];
+                var request = kind switch
+                {
+                    MotionKind.Linear => Motions.LinearBlend(Linears[entity], LinearClips[entity].AsNativeArray().AsReadOnlySpan(), ids, weights),
+                    MotionKind.Planar => Motions.PlanarBlend(Planars[entity], PlanarClips[entity].AsNativeArray().AsReadOnlySpan(), ids, weights),
+                    _ => Motions.DirectionalBlend(Directionals[entity], DirectionalClips[entity].AsNativeArray().AsReadOnlySpan(), ids, weights)
+                };
+                if (request.Kind == MotionKind.None)
+                {
+                    driver = default;
+                    return;
+                }
+                var inertialized = Intents.TryGetBuffer(entity, out var intents);
+                var entering = driver.Active != kind || !driver.Blended;
+                Motions.ApplyBlend(ref states, ref intents, inertialized, entering, ids.Slice(0, request.Count), weights.Slice(0, request.Count), request);
+                driver = new MotionDriver { Active = kind, Selection = request.Selection, Idle = request.Idle, Blended = true };
             }
 
             static void Pick(MotionKind candidate, byte candidatePriority, ref MotionKind kind, ref int priority)

@@ -118,6 +118,35 @@ namespace SA.Tests
             }
         }
 
+        [Test]
+        public void DuplicateClipsInSameNamedFoldersOfDifferentBranchesStayDistinct()
+        {
+            var folderName = "SA_DuplicateNameTests_" + System.Guid.NewGuid().ToString("N");
+            var root = "Assets/" + folderName;
+            UnityEditor.AssetDatabase.CreateFolder("Assets", folderName);
+            try
+            {
+                var generic = UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(root, "FBX")), "01_Attack_Speed"));
+                var humanoid = UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(UnityEditor.AssetDatabase.GUIDToAssetPath(UnityEditor.AssetDatabase.CreateFolder(root, "Humanoid")), "01_Attack_Speed"));
+                var rig = Own(new GameObject("Dual Sword")).AddComponent<RigAuthoring>();
+                var first = Own(new AnimationClip { name = "Attack_Speed_End" });
+                var a = ClipInAsset(generic + "/Attack_Speed_End.anim", "Attack_Speed_End");
+                var b = ClipInAsset(humanoid + "/Attack_Speed_End.anim", "Attack_Speed_End");
+                var clips = new List<AnimationClip> { first, a, b };
+                var names = new HashSet<string>();
+                foreach (var clip in clips)
+                    Assert.IsTrue(names.Add(AnimationDiscovery.Name(rig, clip, clips)));
+                Assert.AreEqual("Attack_Speed_End", AnimationDiscovery.Name(rig, first, clips));
+                Assert.AreEqual("Attack_Speed_End@01_Attack_Speed/Attack_Speed_End", AnimationDiscovery.Name(rig, a, clips));
+                Assert.AreEqual(AnimationDiscovery.Name(rig, b, clips), AnimationDiscovery.Name(rig, b, clips));
+                Assert.LessOrEqual(AnimationDiscovery.Name(rig, b, clips).Length, 60);
+            }
+            finally
+            {
+                UnityEditor.AssetDatabase.DeleteAsset(root);
+            }
+        }
+
         static AnimationClip ClipInAsset(string path, string name)
         {
             UnityEditor.AssetDatabase.CreateAsset(new AnimationClip(), path);
@@ -168,6 +197,115 @@ namespace SA.Tests
             Assert.AreEqual(1.2f, baked.Value.Samples[last].Position.y, 1e-5f);
             Assert.AreEqual(0.4f, baked.Value.Samples[last + 1].Position.x, 1e-5f);
             Assert.AreEqual(id, RigBuilder.RigId(root.transform, bones));
+        }
+
+        [Test]
+        public void InPlaceMovesBackTheBonesThatTravelAndLeavesTheRestWhereTheClipPutsThem()
+        {
+            var root = Own(new GameObject("Character"));
+            var rig = new GameObject("Rig").transform;
+            rig.SetParent(root.transform);
+            rig.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            rig.localScale = Vector3.one * 2f;
+            var body = new GameObject("Body").transform;
+            body.SetParent(rig);
+            var hips = new GameObject("Hips").transform;
+            hips.SetParent(body);
+            var proxy = new GameObject("Proxy").transform;
+            proxy.SetParent(body);
+            proxy.localPosition = new Vector3(0.3f, 0f, 0f);
+            var clip = Own(new AnimationClip { name = "Run" });
+            clip.SetCurve("Rig/Body/Hips", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, 2));
+            clip.SetCurve("Rig/Body/Hips", typeof(Transform), "m_LocalPosition.y", AnimationCurve.Linear(0, 1, 1, 1.2f));
+
+            var ue = Own(new GameObject("Unreal"));
+            var armature = new GameObject("Armature").transform;
+            armature.SetParent(ue.transform);
+            var travel = new GameObject("root").transform;
+            travel.SetParent(armature);
+            var pelvis = new GameObject("pelvis").transform;
+            pelvis.SetParent(travel);
+            var ik = new GameObject("ik_foot_l").transform;
+            ik.SetParent(travel);
+            ik.localPosition = new Vector3(0.2f, 0f, 0.1f);
+            var ueClip = Own(new AnimationClip { name = "Walk" });
+            ueClip.SetCurve("Armature/root", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, 4));
+            ueClip.SetCurve("Armature/root/pelvis", typeof(Transform), "m_LocalPosition.y", AnimationCurve.Linear(0, 1, 1, 0.9f));
+
+            var still = Own(new GameObject("StillRoot"));
+            var stillArmature = new GameObject("Armature").transform;
+            stillArmature.SetParent(still.transform);
+            var stillRoot = new GameObject("root").transform;
+            stillRoot.SetParent(stillArmature);
+            var stillPelvis = new GameObject("pelvis").transform;
+            stillPelvis.SetParent(stillRoot);
+            var target = new GameObject("ik_foot_l").transform;
+            target.SetParent(stillRoot);
+            var stillClip = Own(new AnimationClip { name = "Lunge" });
+            stillClip.SetCurve("Armature/root/pelvis", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, 3));
+            stillClip.SetCurve("Armature/root/pelvis", typeof(Transform), "m_LocalPosition.y", AnimationCurve.Linear(0, 1, 1, 0.8f));
+            stillClip.SetCurve("Armature/root/ik_foot_l", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Constant(0, 1, 0.2f));
+            stillClip.SetCurve("Armature/root/ik_foot_l", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, 3));
+
+            var lifted = Own(new GameObject("LiftedRoot"));
+            var liftedArmature = new GameObject("Armature").transform;
+            liftedArmature.SetParent(lifted.transform);
+            var liftedRoot = new GameObject("root").transform;
+            liftedRoot.SetParent(liftedArmature);
+            var liftedPelvis = new GameObject("pelvis").transform;
+            liftedPelvis.SetParent(liftedRoot);
+            var spineProxy = new GameObject("spineProxy").transform;
+            spineProxy.SetParent(liftedRoot);
+            spineProxy.localPosition = new Vector3(0f, 1.1f, 0f);
+            var helper = new GameObject("ik_hand_root").transform;
+            helper.SetParent(liftedRoot);
+            helper.localPosition = new Vector3(0.3f, 0f, 0.2f);
+            var liftedClip = Own(new AnimationClip { name = "Leap" });
+            liftedClip.SetCurve("Armature/root", typeof(Transform), "m_LocalPosition.y", AnimationCurve.EaseInOut(0, 0, 1, 0.5f));
+            liftedClip.SetCurve("Armature/root/pelvis", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, 3));
+            liftedClip.SetCurve("Armature/root/spineProxy", typeof(Transform), "m_LocalPosition.x", AnimationCurve.EaseInOut(0, 0, 1, 0.05f));
+
+            var swing = Own(new GameObject("Swing"));
+            var swingArmature = new GameObject("Armature").transform;
+            swingArmature.SetParent(swing.transform);
+            var swingRoot = new GameObject("root").transform;
+            swingRoot.SetParent(swingArmature);
+            var swingPelvis = new GameObject("pelvis").transform;
+            swingPelvis.SetParent(swingRoot);
+            var hand = new GameObject("hand_r").transform;
+            hand.SetParent(swingPelvis);
+            var handTargets = new GameObject("ik_hand_root").transform;
+            handTargets.SetParent(swingRoot);
+            var gun = new GameObject("ik_hand_gun").transform;
+            gun.SetParent(handTargets);
+            var swingClip = Own(new AnimationClip { name = "LungeAndSwingBack" });
+            swingClip.SetCurve("Armature/root/pelvis", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, 1));
+            swingClip.SetCurve("Armature/root/pelvis/hand_r", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, -2));
+            swingClip.SetCurve("Armature/root/ik_hand_root/ik_hand_gun", typeof(Transform), "m_LocalPosition.z", AnimationCurve.Linear(0, 0, 1, -1));
+
+            foreach (var (character, bones, played, moved, travelBone) in new[]
+            {
+                (root.transform, new List<Transform> { rig, body, hips, proxy }, clip, new[] { 2 }, 2),
+                (ue.transform, new List<Transform> { armature, travel, pelvis, ik }, ueClip, new[] { 1 }, 1),
+                (still.transform, new List<Transform> { stillArmature, stillRoot, stillPelvis, target }, stillClip, new[] { 2, 3 }, 2),
+                (lifted.transform, new List<Transform> { liftedArmature, liftedRoot, liftedPelvis, spineProxy, helper }, liftedClip, new[] { 2 }, 2),
+                (swing.transform, new List<Transform> { swingArmature, swingRoot, swingPelvis, hand, handTargets, gun }, swingClip, new[] { 2, 5 }, 2)
+            })
+            {
+                var id = RigBuilder.RigId(character, bones);
+                using var original = RigBuilder.BuildClip(character, bones, played, 30, id, RigBuilder.ClipKey(character, played, 30, id));
+                using var baked = RigBuilder.BuildClip(character, bones, played, 30, id, RigBuilder.ClipKey(character, played, 30, id, true), true);
+                for (var f = 0; f < baked.Value.FrameCount; f++)
+                    for (var b = 0; b < bones.Count; b++)
+                    {
+                        var drawn = baked.Value.Samples[f * bones.Count + b];
+                        var source = original.Value.Samples[f * bones.Count + b];
+                        var travelled = original.Value.Samples[f * bones.Count + travelBone].Position.z;
+                        var expected = System.Array.IndexOf(moved, b) >= 0 ? new float3(source.Position.x, source.Position.y, source.Position.z - travelled) : source.Position;
+                        Assert.That(math.distance(drawn.Position, expected), Is.LessThan(1e-5f), $"{played.name} frame {f} {bones[b].name}");
+                        Assert.That(math.abs(math.dot(drawn.Rotation.value, source.Rotation.value)), Is.GreaterThan(1f - 1e-6f), $"{played.name} frame {f} {bones[b].name}");
+                    }
+            }
         }
 
         [Test]

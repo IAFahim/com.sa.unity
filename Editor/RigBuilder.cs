@@ -180,7 +180,10 @@ namespace SA.Editor
             hasher.Update(&frames, sizeof(int));
             hasher.Update(&inPlace, sizeof(bool));
             if (inPlace)
+            {
+                Feed(ref hasher, "SA.InPlace.2");
                 Feed(ref hasher, motionBone != null ? AnimationUtility.CalculateTransformPath(motionBone, root) : "auto");
+            }
             FeedClip(ref hasher, clip);
             if (footIK && clip != null && clip.isHumanMotion)
                 Feed(ref hasher, "SA.FootIK");
@@ -320,9 +323,23 @@ namespace SA.Editor
                 var parent = skeleton[i].parent;
                 frames[i] = parents[i] < 0 && parent != null ? (quaternion)(rootRotation * parent.rotation) : quaternion.identity;
             }
+            var partners = MirrorPairs.Find(root, skeleton, out var centre);
+            var flat = new int[count];
+            for (var i = 0; i < count; i++)
+                flat[i] = partners[i] == i && !centre[i] ? FlatAxis(skeleton[i]) : -1;
             var table = new BoneMirror[count];
-            Mirroring.Build(parents, rests, frames, MirrorPairs.Find(root, skeleton), table);
+            Mirroring.Build(parents, rests, frames, partners, table, flat);
             return table;
+        }
+
+        static int FlatAxis(Transform bone)
+        {
+            var filter = bone.GetComponent<MeshFilter>();
+            if (filter == null || filter.sharedMesh == null)
+                return -1;
+            var size = Vector3.Scale(filter.sharedMesh.bounds.size, bone.lossyScale);
+            size = new Vector3(Mathf.Abs(size.x), Mathf.Abs(size.y), Mathf.Abs(size.z));
+            return size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
         }
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
@@ -475,25 +492,26 @@ namespace SA.Editor
                 var parents = new int[boneCount];
                 for (var b = 0; b < boneCount; b++)
                     parents[b] = skeleton.IndexOf(skeleton[b].parent);
-                if (inPlace && motion >= 0)
+                var carriers = inPlace && motion >= 0 ? TravelCarriers(poses, frames, boneCount, motion, parents) : Array.Empty<int>();
+                if (carriers.Length > 0)
                 {
                     var origin = ModelPosition(poses, 0, motion, parents);
                     for (var f = 0; f < frames; f++)
                     {
-                        RemoveTravel(poses, f * boneCount, motion, parents, origin);
+                        RemoveTravel(poses, f * boneCount, motion, carriers, parents, origin);
                         if (step <= 0f)
                             continue;
                         if (f > 0)
                         {
-                            RemoveTravel(before, f * boneCount, motion, parents, origin);
-                            RemoveTravel(beforeHalf, f * boneCount, motion, parents, origin);
+                            RemoveTravel(before, f * boneCount, motion, carriers, parents, origin);
+                            RemoveTravel(beforeHalf, f * boneCount, motion, carriers, parents, origin);
                         }
                         if (f < frames - 1)
                         {
-                            RemoveTravel(after, f * boneCount, motion, parents, origin);
-                            RemoveTravel(afterHalf, f * boneCount, motion, parents, origin);
+                            RemoveTravel(after, f * boneCount, motion, carriers, parents, origin);
+                            RemoveTravel(afterHalf, f * boneCount, motion, carriers, parents, origin);
                             if (middle != null)
-                                RemoveTravel(middle, f * boneCount, motion, parents, origin);
+                                RemoveTravel(middle, f * boneCount, motion, carriers, parents, origin);
                         }
                     }
                 }
@@ -504,7 +522,7 @@ namespace SA.Editor
                     settings.additiveReferencePoseClip.SampleAnimation(sampleTarget, settings.additiveReferencePoseTime);
                     for (var b = 0; b < boneCount; b++)
                         referencePose[b] = mapped[b] != null ? Local(mapped[b]) : Local(skeleton[b]);
-                    if (inPlace && motion >= 0)
+                    if (carriers.Length > 0)
                     {
                         var current = ModelPosition(referencePose, 0, motion, parents);
                         Restore(all, rest);
@@ -517,9 +535,8 @@ namespace SA.Editor
                         }
                         var delta = current - start;
                         delta.y = 0f;
-                        for (var b = 0; b < boneCount; b++)
-                            if (parents[b] < 0)
-                                referencePose[b].Position -= delta;
+                        foreach (var carrier in carriers)
+                            Shift(referencePose, 0, carrier, parents, delta);
                     }
                 }
                 else
@@ -724,13 +741,86 @@ namespace SA.Editor
             return skeleton.Count > 0 ? 0 : -1;
         }
 
-        static void RemoveTravel(BonePose[] poses, int start, int motion, int[] parents, float3 origin)
+        static int[] TravelCarriers(BonePose[] poses, int frames, int boneCount, int motion, int[] parents)
+        {
+            var ground = new float3[frames * boneCount];
+            for (var f = 0; f < frames; f++)
+                for (var b = 0; b < boneCount; b++)
+                {
+                    var position = ModelPosition(poses, f * boneCount, b, parents);
+                    ground[f * boneCount + b] = new float3(position.x, 0f, position.z);
+                }
+            var moving = new bool[boneCount];
+            for (var b = 0; b < boneCount; b++)
+                for (var f = 1; f < frames && !moving[b]; f++)
+                    moving[b] = ClipCompatibility.Turns(poses[f * boneCount + b], poses[b]) || ClipCompatibility.Shifts(ground[f * boneCount + b], ground[b]);
+            var carriesMotion = new bool[boneCount];
+            for (var b = motion; b >= 0; b = parents[b])
+                carriesMotion[b] = true;
+            var body = new List<int>();
+            for (var b = 0; b < boneCount; b++)
+            {
+                var a = b;
+                while (a >= 0 && a != motion)
+                    a = parents[a];
+                if (a == motion)
+                    body.Add(b);
+            }
+            var carriers = new List<int>();
+            for (var b = 0; b < boneCount; b++)
+            {
+                if (!moving[b])
+                    continue;
+                var topmost = true;
+                for (var a = parents[b]; a >= 0 && topmost; a = parents[a])
+                    topmost = !moving[a];
+                if (topmost && (carriesMotion[b] || FollowsBody(ground, frames, boneCount, b, body)))
+                    carriers.Add(b);
+            }
+            return carriers.ToArray();
+        }
+
+        static bool FollowsBody(float3[] ground, int frames, int boneCount, int helper, List<int> body)
+        {
+            var standingStill = Drift(ground, frames, boneCount, helper, -1);
+            foreach (var part in body)
+                if (Drift(ground, frames, boneCount, helper, part) < standingStill)
+                    return true;
+            return false;
+        }
+
+        static float Drift(float3[] ground, int frames, int boneCount, int helper, int part)
+        {
+            var largest = 0f;
+            for (var f = 1; f < frames; f++)
+            {
+                var moved = ground[f * boneCount + helper] - ground[helper];
+                if (part >= 0)
+                    moved -= ground[f * boneCount + part] - ground[part];
+                largest = math.max(largest, math.lengthsq(moved));
+            }
+            return largest;
+        }
+
+        static void RemoveTravel(BonePose[] poses, int start, int motion, int[] carriers, int[] parents, float3 origin)
         {
             var delta = ModelPosition(poses, start, motion, parents) - origin;
             delta.y = 0f;
-            for (var b = 0; b < parents.Length; b++)
-                if (parents[b] < 0)
-                    poses[start + b].Position -= delta;
+            foreach (var carrier in carriers)
+                Shift(poses, start, carrier, parents, delta);
+        }
+
+        static void Shift(BonePose[] poses, int start, int bone, int[] parents, float3 delta)
+        {
+            var chain = new List<int>();
+            for (var b = parents[bone]; b >= 0; b = parents[b])
+                chain.Add(b);
+            for (var i = chain.Count - 1; i >= 0; i--)
+            {
+                var pose = poses[start + chain[i]];
+                delta = math.rotate(math.inverse(pose.Rotation), delta) / pose.Scale;
+            }
+            poses[start + bone].Position -= delta;
         }
 
         static float3 ModelPosition(BonePose[] poses, int start, int bone, int[] parents)

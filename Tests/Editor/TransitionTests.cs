@@ -178,17 +178,93 @@ namespace SA.Tests
             return owner;
         }
 
-        static BonePose GpuOutput(EntityManager manager, TestRig rig, Entity owner, int bone)
+        static BonePose GpuOutput(EntityManager manager, TestRig rig, Entity owner, int bone) => GpuOutputs(manager, rig, owner)[bone];
+
+        static BonePose[] GpuOutputs(EntityManager manager, TestRig rig, Entity owner)
         {
-            var raw = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), bone);
+            var count = rig.Value.Bones.Length;
+            var drawn = new BonePose[count];
+            var linear = new float3x3[count];
             var live = (manager.GetComponentData<RecentFrames>(owner).Offsets & RecentFrames.Added) != 0;
-            return live ? PoseAlgebra.Offset(raw, manager.GetBuffer<GpuBoneTransition>(owner)[bone].Added) : raw;
+            var transitions = manager.GetBuffer<GpuBoneTransition>(owner);
+            for (var b = 0; b < count; b++)
+            {
+                var raw = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), b);
+                var parent = rig.Value.Bones[b].Parent;
+                var parentLinear = parent >= 0 ? linear[parent] : float3x3.identity;
+                var pose = raw;
+                if (live)
+                {
+                    var added = transitions[b].Added;
+                    pose = PoseAlgebra.Offset(raw, new BonePose { Position = float3.zero, Rotation = added.Rotation, Scale = added.Scale });
+                    pose.Position = raw.Position + math.mul(math.inverse(parentLinear), added.Position);
+                }
+                drawn[b] = pose;
+                linear[b] = math.mul(parentLinear, math.mul(new float3x3(pose.Rotation), float3x3.Scale(pose.Scale)));
+            }
+            return drawn;
         }
 
         [Test]
-        public void GpuTransitionsMatchTheCpuPathFrameByFrame()
+        public void ALargeTranslationOffsetShrinksInRigSpaceInsteadOfSwingingWithItsParent()
         {
-            using var rig = TestRigs.Build();
+            using var rig = TestRigs.Lever();
+            using var world = new World("SA.Transition.Lever");
+            var manager = world.EntityManager;
+            var (owner, child) = CpuRig(manager, rig, true);
+            var root = manager.GetBuffer<BoneEntity>(owner)[0].Value;
+            var playback = world.GetOrCreateSystem<PlaybackSystem>();
+            var cpuPose = world.GetOrCreateSystem<CpuPoseSystem>();
+            var time = 0.0;
+            void Tick()
+            {
+                time += Frame;
+                world.SetTime(new TimeData(time, Frame));
+                playback.Update(world.Unmanaged);
+                cpuPose.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+            }
+
+            void Request(uint key, int clip)
+            {
+                var states = manager.GetBuffer<ClipState>(owner);
+                var intents = manager.GetBuffer<TransitionIntent>(owner);
+                TransitionPlayback.Play(ref states, ref intents, key, TestRigs.Clip(rig, clip), 0.5f, PlayOptions.Default.WithWrap(Wrap.Clamp));
+            }
+
+            Request(1u, 0);
+            for (var i = 0; i < 10; i++)
+                Tick();
+            var held = Read(manager.GetComponentData<LocalTransform>(child)).Position;
+            Request(2u, 1);
+            var first = float3.zero;
+            var swing = 0f;
+            var turned = 0f;
+            for (var i = 0; i < 40; i++)
+            {
+                Tick();
+                var drawnRoot = Read(manager.GetComponentData<LocalTransform>(root));
+                var drawnChild = Read(manager.GetComponentData<LocalTransform>(child));
+                var destination = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(manager.GetBuffer<ClipState>(owner)), 1);
+                var offset = math.rotate(drawnRoot.Rotation, drawnChild.Position - destination.Position);
+                if (i == 0)
+                    first = offset;
+                else if (math.length(offset) > 1e-3f)
+                    swing = math.max(swing, math.acos(math.clamp(math.dot(math.normalize(offset), math.normalize(first)), -1f, 1f)));
+                turned = math.max(turned, 2f * math.acos(math.min(1f, math.abs(drawnRoot.Rotation.value.w))));
+            }
+            Assert.AreEqual(3f, held.x, 1e-4f, "the child was held 3 m out before the switch");
+            Assert.Greater(math.length(first), 2.5f, "the child started the blend far out");
+            Assert.Greater(turned, 1.2f, "the parent turned during the blend");
+            Assert.Less(swing, 1e-3f, "the child's offset kept its direction in rig space while it shrank");
+            Assert.Less(math.distance(Read(manager.GetComponentData<LocalTransform>(child)).Position, new float3(0.1f, 0f, 0f)), 1e-5f, "the blend finished on the destination");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GpuTransitionsMatchTheCpuPathFrameByFrame(bool lever)
+        {
+            using var rig = lever ? TestRigs.Lever() : TestRigs.Build();
             using var world = new World("SA.Transition.Gpu");
             var manager = world.EntityManager;
             var (cpu, child) = CpuRig(manager, rig, true);

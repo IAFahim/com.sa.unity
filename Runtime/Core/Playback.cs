@@ -72,7 +72,7 @@ namespace SA
 
         public static float SyncedRate(ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<ClipState> states, byte layer)
         {
-            float weighted = 0f, weights = 0f, plain = 0f;
+            float weightedCycle = 0f, weights = 0f, plainCycle = 0f;
             var count = 0;
             for (var i = 0; i < states.Length; i++)
             {
@@ -80,13 +80,17 @@ namespace SA
                 if (!state.Synced || state.Layer != layer)
                     continue;
                 var rate = Rate(clips, state);
+                if (rate == 0f)
+                    continue;
                 var weight = math.max(0f, state.Weight * state.Fade);
-                weighted += weight * rate;
+                weightedCycle += weight / rate;
                 weights += weight;
-                plain += rate;
+                plainCycle += 1f / rate;
                 count++;
             }
-            return weights > 0f ? weighted / weights : count > 0 ? plain / count : 0f;
+            if (weights > 0f && weightedCycle != 0f)
+                return weights / weightedCycle;
+            return count > 0 && plainCycle != 0f ? count / plainCycle : 0f;
         }
 
         public static void Step(ref DynamicBuffer<ClipState> states, ReadOnlySpan<ClipAsset> clips, float deltaTime)

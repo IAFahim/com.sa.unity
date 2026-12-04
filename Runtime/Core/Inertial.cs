@@ -23,16 +23,22 @@ namespace SA
             Scale = Conversions.ToUnity(pose.Scale)
         };
 
+        public static bool Blending(in BoneTransition bone) => bone.Elapsed < Length(bone.Offset);
+
         public static float Length(in PoseTransition offset) =>
             math.max(offset.Position.Decay.Duration, math.max(offset.Rotation.Decay.Duration, offset.LogScale.Decay.Duration));
 
-        public static BonePose Step(ref BoneTransition bone, in BonePose destination, bool begin, float seconds, float deltaTime)
+        public static BonePose Step(ref BoneTransition bone, in BonePose destination, bool begin, float seconds, float deltaTime) =>
+            Step(ref bone, destination, begin, seconds, deltaTime, float3x3.identity, float3x3.identity);
+
+        public static BonePose Step(ref BoneTransition bone, in BonePose destination, bool begin, float seconds, float deltaTime, in float3x3 parentAtSwitch, in float3x3 parentNow)
         {
             var target = ToMotion(destination);
             if (begin)
             {
                 bone.Offset = PoseTransition.Create(bone.History, target, seconds);
                 bone.Elapsed = 0f;
+                bone.Frame = parentAtSwitch;
             }
             var length = Length(bone.Offset);
             if (bone.Elapsed >= length)
@@ -41,9 +47,10 @@ namespace SA
                 return destination;
             }
             bone.Elapsed = math.min(bone.Elapsed + deltaTime, length);
-            var output = PoseTransition.Apply(ref bone.Offset, target, bone.Elapsed);
-            bone.History.Capture(output, deltaTime);
-            return ToBone(output);
+            var output = ToBone(PoseTransition.Apply(ref bone.Offset, target, bone.Elapsed));
+            output.Position = destination.Position + IntoParent(parentNow, math.mul(Frame(bone.Frame), output.Position - destination.Position));
+            bone.History.Capture(ToMotion(output), deltaTime);
+            return output;
         }
 
         public static bool Advance(ref GpuBoneTransition bone, float deltaTime)
@@ -56,13 +63,38 @@ namespace SA
             }
             bone.Elapsed = math.min(bone.Elapsed + deltaTime, length);
             bone.Added = ToBone(PoseTransition.Apply(ref bone.Offset, MotionPose.Identity, bone.Elapsed));
+            bone.Added.Position = math.mul(Frame(bone.Frame), bone.Added.Position);
             return bone.Elapsed < length;
         }
 
-        public static BonePose Outgoing(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone, in BonePose offset, bool offsetLive)
+        public static BonePose Outgoing(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone, in BonePose offset, bool offsetLive) =>
+            Outgoing(ref rig, clips, masks, states, bone, offset, offsetLive, float3x3.identity);
+
+        public static BonePose Outgoing(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone, in BonePose offset, bool offsetLive, in float3x3 parent)
         {
             var pose = Evaluation.Bone(ref rig, clips, masks, states, bone);
-            return offsetLive ? PoseAlgebra.Offset(pose, offset) : pose;
+            if (!offsetLive)
+                return pose;
+            var turned = PoseAlgebra.Offset(pose, new BonePose { Position = float3.zero, Rotation = offset.Rotation, Scale = offset.Scale });
+            turned.Position = pose.Position + IntoParent(parent, offset.Position);
+            return turned;
+        }
+
+        public static float3x3 Linear(in BoneTransition bone, in BonePose fallback)
+        {
+            var current = bone.History.Current;
+            return bone.History.Count > 0 && current.Rotation.IsValidRotation ? PoseAlgebra.Linear(ToBone(current)) : PoseAlgebra.Linear(fallback);
+        }
+
+        static float3x3 Frame(in float3x3 frame) =>
+            math.all(frame.c0 == 0f) && math.all(frame.c1 == 0f) && math.all(frame.c2 == 0f) ? float3x3.identity : frame;
+
+        static float3 IntoParent(in float3x3 parent, float3 rigOffset)
+        {
+            if (!(math.abs(math.determinant(parent)) > 1e-12f))
+                return rigOffset;
+            var local = math.mul(math.inverse(parent), rigOffset);
+            return math.all(math.isfinite(local)) ? local : rigOffset;
         }
 
         public static bool AnyPending(ReadOnlySpan<TransitionIntent> intents)

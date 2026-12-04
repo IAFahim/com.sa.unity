@@ -16,7 +16,14 @@ namespace SA
 
         public static int Source(ref RigBlob rig, int bone) => bone < rig.Mirror.Length ? rig.Mirror[bone].Source : -1;
 
-        public static void Build(ReadOnlySpan<int> parents, ReadOnlySpan<BonePose> rests, ReadOnlySpan<quaternion> frames, ReadOnlySpan<int> partners, Span<BoneMirror> output)
+        public static quaternion Flip(int axis) => axis switch
+        {
+            1 => new quaternion(0f, 0f, 1f, 0f),
+            2 => new quaternion(0f, 1f, 0f, 0f),
+            _ => quaternion.identity
+        };
+
+        public static void Build(ReadOnlySpan<int> parents, ReadOnlySpan<BonePose> rests, ReadOnlySpan<quaternion> frames, ReadOnlySpan<int> partners, Span<BoneMirror> output, ReadOnlySpan<int> flatAxes = default)
         {
             var count = parents.Length;
             var model = new quaternion[count];
@@ -42,7 +49,9 @@ namespace SA
                     output[b] = new BoneMirror { Source = -1, Before = quaternion.identity, After = quaternion.identity };
                     continue;
                 }
-                correction[b] = math.normalizesafe(math.mul(math.inverse(Reflect(model[partner])), model[b]));
+                correction[b] = partner == b && b < flatAxes.Length && flatAxes[b] >= 0
+                    ? Flip(flatAxes[b])
+                    : math.normalizesafe(math.mul(math.inverse(Reflect(model[partner])), model[b]));
                 output[b] = new BoneMirror
                 {
                     Source = partner,

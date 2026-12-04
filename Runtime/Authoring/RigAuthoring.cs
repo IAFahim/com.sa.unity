@@ -35,6 +35,7 @@ namespace SA
         public Engine Engine = Engine.Gpu;
         public AnimationClip Autoplay;
         public float TimeScale = 1f;
+        [Tooltip("Smooth clip switches by decaying the old pose into the new clip (inertialization) instead of cross-fading. The new clip plays at full speed from the switch. A decay of about 1.9 times a Unity cross-fade's length moves about as fast as that cross-fade.")]
         public bool Inertialize;
         public bool FootIK;
 

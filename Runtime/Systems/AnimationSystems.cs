@@ -105,15 +105,39 @@ namespace SA
                 var pending = intents.AsNativeArray().AsReadOnlySpan();
                 var delta = math.abs(DeltaTime * scale.Value);
                 var count = math.min(math.min(bones.Length, blob.Bones.Length), transitions.Length);
+                var beginning = Inertial.AnyPending(pending);
+                var tracking = beginning;
+                for (var b = 0; !tracking && b < count; b++)
+                    tracking = Inertial.Blending(transitions[b]);
+                var drawn = new NativeArray<float3x3>(tracking ? count : 0, Allocator.Temp);
+                var outgoing = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
                 for (var b = 0; b < count; b++)
                 {
+                    var parent = blob.Bones[b].Parent;
+                    var linked = parent >= 0 && parent < b;
+                    var parentNow = tracking && linked ? drawn[parent] : float3x3.identity;
+                    var parentBefore = beginning && linked ? outgoing[parent] : float3x3.identity;
                     var entity = bones[b].Value;
                     if (!Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
+                    {
+                        if (!tracking)
+                            continue;
+                        var held = Transforms.HasComponent(entity) ? Transforms[entity] : LocalTransform.Identity;
+                        var linear = PoseAlgebra.Linear(new BonePose { Position = held.Position, Rotation = held.Rotation, Scale = held.Scale });
+                        drawn[b] = math.mul(parentNow, linear);
+                        if (beginning)
+                            outgoing[b] = math.mul(parentBefore, linear);
                         continue;
+                    }
+                    ref var transition = ref transitions.ElementAt(b);
                     var destination = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), maskView, view, b);
+                    if (beginning)
+                        outgoing[b] = math.mul(parentBefore, Inertial.Linear(transition, destination));
                     var begin = Inertial.Begins(pending, maskView, b, out var seconds);
-                    var pose = Inertial.Step(ref transitions.ElementAt(b), destination, begin, seconds, delta);
+                    var pose = Inertial.Step(ref transition, destination, begin, seconds, delta, parentBefore, parentNow);
                     BoneWrite.Apply(entity, pose, ref Transforms, ref PostTransforms);
+                    if (tracking)
+                        drawn[b] = math.mul(parentNow, PoseAlgebra.Linear(pose));
                 }
                 Inertial.Consume(ref intents);
             }
@@ -154,18 +178,35 @@ namespace SA
                     var latestLive = (frames.Offsets & RecentFrames.Latest) != 0;
                     var beforeLive = (frames.Offsets & RecentFrames.Before) != 0;
                     var count = math.min(blob.Bones.Length, transitions.Length);
+                    var beginning = Inertial.AnyPending(pending);
+                    var latestLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
+                    var beforeLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
                     for (var b = 0; b < count; b++)
                     {
                         ref var bone = ref transitions.ElementAt(b);
-                        if (Inertial.Begins(pending, maskView, b, out var seconds))
+                        var begins = Inertial.Begins(pending, maskView, b, out var seconds);
+                        if (beginning)
                         {
-                            var outgoing = default(PoseHistory);
-                            if (frames.Count > 1)
-                                outgoing.Capture(Inertial.ToMotion(Inertial.Outgoing(ref blob, clipView, maskView, before, b, bone.Before, beforeLive)), 0f);
-                            if (frames.Count > 0)
-                                outgoing.Capture(Inertial.ToMotion(Inertial.Outgoing(ref blob, clipView, maskView, latest, b, bone.Latest, latestLive)), frames.Interval);
-                            bone.Offset = PoseTransition.Create(outgoing, Inertial.ToMotion(Evaluation.Bone(ref blob, clipView, maskView, view, b)), seconds);
-                            bone.Elapsed = 0f;
+                            var parent = blob.Bones[b].Parent;
+                            var linked = parent >= 0 && parent < b;
+                            var latestParent = linked ? latestLinear[parent] : float3x3.identity;
+                            var beforeParent = linked ? beforeLinear[parent] : float3x3.identity;
+                            var current = Evaluation.Bone(ref blob, clipView, maskView, view, b);
+                            var latestPose = frames.Count > 0 ? Inertial.Outgoing(ref blob, clipView, maskView, latest, b, bone.Latest, latestLive, latestParent) : current;
+                            var beforePose = frames.Count > 1 ? Inertial.Outgoing(ref blob, clipView, maskView, before, b, bone.Before, beforeLive, beforeParent) : latestPose;
+                            latestLinear[b] = math.mul(latestParent, PoseAlgebra.Linear(latestPose));
+                            beforeLinear[b] = math.mul(beforeParent, PoseAlgebra.Linear(beforePose));
+                            if (begins)
+                            {
+                                var outgoing = default(PoseHistory);
+                                if (frames.Count > 1)
+                                    outgoing.Capture(Inertial.ToMotion(beforePose), 0f);
+                                if (frames.Count > 0)
+                                    outgoing.Capture(Inertial.ToMotion(latestPose), frames.Interval);
+                                bone.Offset = PoseTransition.Create(outgoing, Inertial.ToMotion(current), seconds);
+                                bone.Elapsed = 0f;
+                                bone.Frame = latestParent;
+                            }
                         }
                         if (Inertial.Advance(ref bone, delta))
                             added = RecentFrames.Added;

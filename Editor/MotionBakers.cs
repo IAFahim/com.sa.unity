@@ -59,7 +59,7 @@ namespace SA.Editor
                 return;
             var clips = RigClips(rig);
             var entity = GetEntity(TransformUsageFlags.Dynamic);
-            AddComponent(entity, new LinearMotion { Value = authoring.Value, Hysteresis = authoring.Hysteresis, Playback = authoring.Playback });
+            AddComponent(entity, new LinearMotion { Value = authoring.Value, Hysteresis = authoring.Hysteresis, Blend = authoring.Blend, Playback = authoring.Playback });
             var entries = AddBuffer<LinearMotionClip>(entity);
             foreach (var entry in authoring.Clips)
                 entries.Add(new LinearMotionClip { Clip = Resolve(clips, entry.Clip, authoring), Threshold = entry.Threshold, ReferenceSpeed = entry.ReferenceSpeed });
@@ -76,7 +76,7 @@ namespace SA.Editor
                 return;
             var clips = RigClips(rig);
             var entity = GetEntity(TransformUsageFlags.Dynamic);
-            AddComponent(entity, new PlanarMotion { Value = authoring.Value, Hysteresis = authoring.Hysteresis, Playback = authoring.Playback });
+            AddComponent(entity, new PlanarMotion { Value = authoring.Value, Hysteresis = authoring.Hysteresis, Blend = authoring.Blend, Playback = authoring.Playback });
             var entries = AddBuffer<PlanarMotionClip>(entity);
             foreach (var entry in authoring.Clips)
                 entries.Add(new PlanarMotionClip { Clip = Resolve(clips, entry.Clip, authoring), Position = (float2)entry.Position, ReferenceSpeed = entry.ReferenceSpeed });
@@ -99,6 +99,7 @@ namespace SA.Editor
                 IdleSpeed = authoring.IdleSpeed,
                 SpeedHysteresis = authoring.SpeedHysteresis,
                 AngleHysteresis = authoring.AngleHysteresis,
+                Blend = authoring.Blend,
                 Playback = authoring.Playback
             });
             var entries = AddBuffer<DirectionalMotionClip>(entity);

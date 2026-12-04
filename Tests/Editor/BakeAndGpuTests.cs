@@ -46,6 +46,15 @@ namespace SA.Tests
             return clip;
         }
 
+        [TestCase(typeof(Animator))]
+        [TestCase(typeof(MeshFilter))]
+        [TestCase(typeof(Renderer))]
+        [TestCase(typeof(SkinnedMeshRenderer))]
+        public void UnityTypesTheBakersLookUpAreRegistered(System.Type type)
+        {
+            Assert.DoesNotThrow(() => TypeManager.GetTypeIndex(type));
+        }
+
         [Test]
         public void SkeletonWithoutSkinsIncludesAllDescendantsAndOrdersParentsFirst()
         {
@@ -392,11 +401,15 @@ namespace SA.Tests
                 }
                 if (offsets)
                 {
-                    local0 = PoseAlgebra.Offset(local0, added[1]);
-                    local1 = PoseAlgebra.Offset(local1, added[2]);
+                    local0 = PoseAlgebra.Offset(local0, new BonePose { Position = float3.zero, Rotation = added[1].Rotation, Scale = added[1].Scale });
+                    local1 = PoseAlgebra.Offset(local1, new BonePose { Position = float3.zero, Rotation = added[2].Rotation, Scale = added[2].Scale });
                 }
                 var model0 = PoseAlgebra.Affine(local0);
+                if (offsets)
+                    model0.c3 += added[1].Position;
                 var model1 = PoseAlgebra.Mul(model0, PoseAlgebra.Affine(local1));
+                if (offsets)
+                    model1.c3 += added[2].Position;
                 AssertNear(model0, poses[0]);
                 AssertNear(model1, poses[1]);
                 AssertNear(PoseAlgebra.Mul(PoseAlgebra.Mul(skin.Value.MeshFromRig, model1), skin.Value.Bindposes[0]), matrices[1]);

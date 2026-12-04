@@ -21,7 +21,7 @@ namespace SA
         public byte Priority;
         [Tooltip("Playback rate. 1 plays the clip as authored.")]
         public float Speed;
-        [Tooltip("Seconds to settle into a newly chosen clip. With inertialization this is the decay time, otherwise a cross-fade.")]
+        [Tooltip("Seconds to settle into a newly chosen clip. With inertialization this is the decay time, otherwise a cross-fade. An inertialized switch moves about 1.9 times as fast at its midpoint as a cross-fade of the same length, so use about 1.9 times a Unity cross-fade's length to match its speed.")]
         public float TransitionSeconds;
         [Tooltip("Scale the playback rate by the motion's speed over the clip's reference speed, so feet slide less.")]
         public bool MatchRate;
@@ -38,6 +38,7 @@ namespace SA
         public MotionKind Active;
         public int Selection;
         public bool Idle;
+        public bool Blended;
     }
 
     public struct SingleMotion : IComponentData, IEnableableComponent
@@ -53,6 +54,7 @@ namespace SA
     {
         public float Value;
         public float Hysteresis;
+        public bool Blend;
         public MotionPlayback Playback;
     }
 
@@ -68,6 +70,7 @@ namespace SA
     {
         public float2 Value;
         public float Hysteresis;
+        public bool Blend;
         public MotionPlayback Playback;
     }
 
@@ -86,6 +89,7 @@ namespace SA
         public float IdleSpeed;
         public float SpeedHysteresis;
         public float AngleHysteresis;
+        public bool Blend;
         public MotionPlayback Playback;
     }
 
