@@ -81,6 +81,7 @@ namespace SA.Editor
         public float Step => Max - Min;
     }
 
+    [global::Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
     public static class FamilyClipSweep
     {
         public const string Pass = "PASS";

@@ -16,6 +16,7 @@ using SharedMode = SA.Animation.ClipMode;
 namespace SA.Shape.Unity
 {
     [UpdateInGroup(typeof(AnimationSystemGroup))]
+    [global::Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
     public partial class ShapeTimelineSystem : SystemBase
     {
         public const int CanonicalBones = 56;

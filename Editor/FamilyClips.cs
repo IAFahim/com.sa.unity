@@ -90,6 +90,7 @@ namespace SA.Editor
         public float Hz => BaseHz * Multiplier;
     }
 
+    [global::Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
     public static class FamilyClips
     {
         public const int CanonicalBones = SharedFamilyBake.CanonicalBones;

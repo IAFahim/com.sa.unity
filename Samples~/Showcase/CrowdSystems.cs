@@ -19,6 +19,7 @@ public partial struct CrowdSpawnSystem : ISystem
         var manager = state.EntityManager;
         var instances = manager.Instantiate(crowd.Prefab, crowd.Count, Allocator.Temp);
         manager.AddComponent<CrowdMember>(instances);
+        manager.AddComponent<ShowcaseActor>(instances);
         var side = (int)math.ceil(math.sqrt(crowd.Count));
         for (var i = 0; i < instances.Length; i++)
         {

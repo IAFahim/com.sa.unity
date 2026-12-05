@@ -13,6 +13,7 @@ public partial struct ShowcaseSystem : ISystem
         state.Dependency = new ScriptJob { Time = (float)SystemAPI.Time.ElapsedTime }.ScheduleParallel(state.Dependency);
 
     [BurstCompile]
+    [WithAll(typeof(ShowcaseActor))]
     [WithNone(typeof(CrowdMember))]
     partial struct ScriptJob : IJobEntity
     {
@@ -29,7 +30,7 @@ public partial struct HeadLookSystem : ISystem
     public void OnUpdate(ref SystemState state)
     {
         var time = (float)SystemAPI.Time.ElapsedTime;
-        foreach (var (rig, bones) in SystemAPI.Query<RefRO<Rig>, DynamicBuffer<BoneEntity>>().WithAll<CpuEngine>())
+        foreach (var (rig, bones) in SystemAPI.Query<RefRO<Rig>, DynamicBuffer<BoneEntity>>().WithAll<CpuEngine, ShowcaseActor>())
         {
             var head = Names.Bone(ref rig.ValueRO.Value.Value, "Head");
             if (head < 0 || head >= bones.Length)

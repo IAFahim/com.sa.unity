@@ -88,6 +88,7 @@ namespace SA.Conformance
         public string WorstOutsideTwist = string.Empty;
     }
 
+    [global::Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
     public static class PlayModeConformance
     {
         public const string DefaultFolder = "Assets/zz_conformance";

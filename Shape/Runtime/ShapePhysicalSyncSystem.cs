@@ -8,6 +8,7 @@ using SA.Motion.Numerics;
 namespace SA.Shape.Unity
 {
     [UpdateInGroup(typeof(FixedStepSimulationSystemGroup))]
+    [global::Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
     public partial class ShapePhysicalSyncSystem : SystemBase
     {
         public static string LastDiagnostic { get; private set; } = string.Empty;

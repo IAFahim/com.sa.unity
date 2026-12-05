@@ -5,6 +5,7 @@ using UnityEngine;
 namespace SA.Editor
 {
     [CustomEditor(typeof(RigAuthoring))]
+    [global::Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
     public class RigAuthoringEditor : UnityEditor.Editor
     {
         static readonly (string Label, Type Type)[] Motions =

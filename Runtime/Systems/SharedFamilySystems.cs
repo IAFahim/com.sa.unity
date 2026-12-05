@@ -41,6 +41,7 @@ namespace SA
 
     [UpdateInGroup(typeof(AnimationSystemGroup))]
     [UpdateAfter(typeof(CpuPoseSystem))]
+    [global::Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
     public partial class SharedFamilySystem : SystemBase
     {
         public const int CanonicalBones = 56;

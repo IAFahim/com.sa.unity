@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using Unity.Entities;
 using Unity.Profiling;
+using Unity.Profiling.LowLevel.Unsafe;
 using UnityEngine;
-using UnityEngine.Profiling;
 
 public class Benchmark : MonoBehaviour
 {
@@ -29,7 +29,7 @@ public class Benchmark : MonoBehaviour
     readonly List<float> gpuMs = new List<float>();
     readonly float[] markerSums = new float[4];
     ProfilerRecorder[] recorders;
-    Recorder gpuRecorder;
+    ProfilerRecorder gpuRecorder;
     int stage;
     int frames;
 
@@ -63,8 +63,7 @@ public class Benchmark : MonoBehaviour
             recorders = new ProfilerRecorder[MarkerNames.Length];
             for (var i = 0; i < recorders.Length; i++)
                 recorders[i] = ProfilerRecorder.StartNew(ProfilerCategory.Scripts, MarkerNames[i], 1);
-            gpuRecorder = Recorder.Get("SA.GPU");
-            gpuRecorder.enabled = true;
+            gpuRecorder = GpuRecorder("SA.GPU");
             frames = 0;
             stage = 2;
             return;
@@ -80,13 +79,24 @@ public class Benchmark : MonoBehaviour
             main += ms;
         }
         mainMs.Add(main);
-        gpuMs.Add(gpuRecorder.gpuElapsedNanoseconds / 1e6f);
+        gpuMs.Add(gpuRecorder.Valid ? gpuRecorder.LastValue / 1e6f : 0f);
         if (++frames < MeasureFrames)
             return;
         Write(manager);
         foreach (var recorder in recorders)
             recorder.Dispose();
+        gpuRecorder.Dispose();
         stage = 3;
+    }
+
+    static ProfilerRecorder GpuRecorder(string sampler)
+    {
+        var handles = new List<ProfilerRecorderHandle>();
+        ProfilerRecorderHandle.GetAvailable(handles);
+        foreach (var handle in handles)
+            if (ProfilerRecorderHandle.GetDescription(handle).Name == sampler)
+                return new ProfilerRecorder(handle, 1, ProfilerRecorderOptions.Default | ProfilerRecorderOptions.GpuRecorder);
+        return default;
     }
 
     static float Average(List<float> values)
