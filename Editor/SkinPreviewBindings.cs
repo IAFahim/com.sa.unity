@@ -33,7 +33,7 @@ namespace SA.Editor
 
         void BindPreview()
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+            if (GpuSkinResources.Active || EditorApplication.isPlayingOrWillChangePlaymode || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
                 return;
             if (matrices == null)
             {

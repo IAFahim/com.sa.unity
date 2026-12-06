@@ -7,39 +7,26 @@ namespace SA.Editor
 {
     public class AnimationLibraryWindow : EditorWindow
     {
-        const string ExtractMenu = "Tools/SA/Animation Library/Extract Canonical Samples";
         const string ManifestPath = "Temp/sa/c08/_manifest.json";
 
-        const string Ual1Path = "Assets/UAL/UAL1_Standard.fbx";
-        const string Ual2Path = "Assets/UAL/UAL2_Standard.fbx";
-        static readonly string[] KyleAnimNames = { "Idle.anim", "Kyle_Walk.anim", "Kyle_Run.anim", "Kyle_Sprint.anim" };
-
-        static string FindSampleAssetPath(string fileName)
+        [Serializable]
+        sealed class AuditSource
         {
-            foreach (var guid in AssetDatabase.FindAssets(System.IO.Path.GetFileNameWithoutExtension(fileName)))
-            {
-                var path = AssetDatabase.GUIDToAssetPath(guid);
-                if (path.EndsWith("/" + fileName, StringComparison.Ordinal))
-                {
-                    return path;
-                }
-            }
-            return "";
+            public GameObject Model;
+            public List<AnimationClip> Clips = new List<AnimationClip>();
         }
 
         sealed class RigRow
         {
-            public string RigPath;
-            public string RigName;
-            public GameObject Model;
-            public string AvatarLine;
-            public List<AnimationClip> Clips = new List<AnimationClip>();
-            public List<string> Problems = new List<string>();
+            public AuditSource Source;
+            public string Avatar;
+            public bool CanBake;
             public bool Approved;
         }
 
+        [SerializeField] List<AuditSource> sources = new List<AuditSource>();
         List<RigRow> rows;
-        List<string> results = new List<string>();
+        string result;
         Vector2 scroll;
 
         [MenuItem("Tools/SA/Animation Library/Audit and Bake")]
@@ -50,233 +37,97 @@ namespace SA.Editor
             window.Show();
         }
 
+        void OnEnable()
+        {
+            if (sources.Count != 0)
+                return;
+            sources.Add(DefaultSource(CanonicalBakeExtract.Ual1Path, "Idle_Loop", "Walk_Loop", "Sprint_Loop", "Jump_Start"));
+            sources.Add(DefaultSource(CanonicalBakeExtract.Ual2Path, "Idle_Rail_Loop", "Walk_Carry_Loop", "Zombie_Walk_Fwd_Loop", "NinjaJump_Start"));
+        }
+
+        static AuditSource DefaultSource(string path, params string[] takes)
+        {
+            var source = new AuditSource { Model = AssetDatabase.LoadAssetAtPath<GameObject>(path) };
+            if (source.Model == null)
+                return source;
+            foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
+                if (asset is AnimationClip clip)
+                    foreach (var take in takes)
+                        if (clip.name == take || clip.name.EndsWith("|" + take, StringComparison.Ordinal))
+                            source.Clips.Add(clip);
+            return source;
+        }
+
         void OnGUI()
         {
-            EditorGUILayout.HelpBox("Audit reads the AssetDatabase only and Bake samples hidden previews through the canonical extractor. No scene objects are touched, so Undo is not needed.", MessageType.Info);
-            if (GUILayout.Button(new GUIContent("Audit", "List the 3 rigs with clip counts and Avatar state, and tick Approve where the Avatar is valid.")))
-                Audit();
-            if (rows != null)
+            var settings = new SerializedObject(this);
+            var items = settings.FindProperty(nameof(sources));
+            scroll = EditorGUILayout.BeginScrollView(scroll);
+            for (var i = 0; i < items.arraySize; i++)
             {
-                scroll = EditorGUILayout.BeginScrollView(scroll);
-                foreach (var row in rows)
+                var source = items.GetArrayElementAtIndex(i);
+                EditorGUILayout.PropertyField(source.FindPropertyRelative(nameof(AuditSource.Model)), new GUIContent("Character model"));
+                if (source.FindPropertyRelative(nameof(AuditSource.Model)).objectReferenceValue == null)
+                    EditorGUILayout.HelpBox("Assign a Humanoid model from the Project window.", MessageType.Info);
+                EditorGUILayout.PropertyField(source.FindPropertyRelative(nameof(AuditSource.Clips)), new GUIContent("Clips"), true);
+                if (rows != null && i < rows.Count)
                 {
-                    EditorGUILayout.LabelField(row.RigName + ": " + row.Clips.Count + " clips found at " + row.RigPath, EditorStyles.boldLabel);
-                    EditorGUILayout.LabelField(row.AvatarLine);
-                    foreach (var problem in row.Problems)
-                        EditorGUILayout.HelpBox(problem, MessageType.Warning);
-                    row.Approved = EditorGUILayout.ToggleLeft(new GUIContent("Approve " + row.RigName, "Bake Approved extracts this rig's clips through the canonical extractor."), row.Approved);
-                    EditorGUILayout.Space();
+                    var row = rows[i];
+                    EditorGUILayout.HelpBox(row.Avatar, row.CanBake ? MessageType.Info : MessageType.Warning);
+                    using (new EditorGUI.DisabledScope(!row.CanBake))
+                        row.Approved = EditorGUILayout.ToggleLeft("Approve for bake", row.Approved);
                 }
-                EditorGUILayout.EndScrollView();
+                EditorGUILayout.Space();
             }
-            using (new EditorGUI.DisabledScope(rows == null))
-                if (GUILayout.Button(new GUIContent("Bake Approved", "Extract the approved rigs' clips through the canonical extractor and report clips written plus the manifest path.")))
+            EditorGUILayout.EndScrollView();
+            if (settings.ApplyModifiedProperties())
+            {
+                rows = null;
+                result = null;
+            }
+            if (GUILayout.Button("Audit"))
+                Audit();
+            using (new EditorGUI.DisabledScope(rows == null || !rows.Exists(row => row.Approved)))
+                if (GUILayout.Button("Bake Approved"))
                     Bake();
-            foreach (var line in results)
-                EditorGUILayout.LabelField(line);
+            if (!string.IsNullOrEmpty(result))
+                EditorGUILayout.HelpBox(result, MessageType.Info);
         }
 
         void Audit()
         {
-            rows = new List<RigRow>
+            result = null;
+            rows = new List<RigRow>(sources.Count);
+            foreach (var source in sources)
             {
-                AuditRig(Ual1Path, new[] { "Idle_Loop", "Walk_Loop", "Sprint_Loop", "Jump_Start" }),
-                AuditRig(Ual2Path, new[] { "Idle_Rail_Loop", "Walk_Carry_Loop", "Zombie_Walk_Fwd_Loop", "NinjaJump_Start" }),
-                AuditKyle()
-            };
-            results = new List<string>();
-            foreach (var row in rows)
-            {
-                if (row.Problems.Count == 0)
-                    Debug.Log("SA: " + row.RigName + ": Audit found " + row.Clips.Count + " clips. " + row.AvatarLine, row.Model);
-                else
-                    foreach (var problem in row.Problems)
-                        Debug.LogWarning("SA: " + row.RigName + ": " + problem, row.Model);
+                var avatar = source.Model == null ? null : CanonicalBakeExtract.FindAvatar(AssetDatabase.GetAssetPath(source.Model));
+                var clips = source.Clips.FindAll(clip => clip != null);
+                var validAvatar = avatar != null && avatar.isHuman && avatar.isValid;
+                var canBake = validAvatar && clips.Count > 0 && !clips.Exists(clip => !clip.isHumanMotion || clip.frameRate <= 0f);
+                var message = source.Model == null ? "Assign a Humanoid model from the Project window."
+                    : !validAvatar ? "Set the character model’s Rig to Humanoid and Apply."
+                    : clips.Count == 0 ? "Assign Humanoid animation clips."
+                    : !canBake ? "Use Humanoid animation clips with a positive import frame rate."
+                    : $"Avatar '{avatar.name}' is Humanoid and valid. {clips.Count} clips ready.";
+                rows.Add(new RigRow { Source = source, Avatar = message, CanBake = canBake, Approved = canBake });
             }
-        }
-
-        static RigRow AuditRig(string rigPath, string[] takes)
-        {
-            var row = new RigRow { RigPath = rigPath, RigName = DisplayName(rigPath) };
-            row.Model = AssetDatabase.LoadAssetAtPath<GameObject>(rigPath);
-            if (row.Model == null)
-            {
-                row.Problems.Add(row.RigName + " at " + rigPath + ": model asset missing. Fix: restore the asset, then run Tools/SA/Animation Library/Audit and Bake again.");
-                row.AvatarLine = "Avatar: no model to read.";
-                row.Approved = false;
-                return row;
-            }
-            var avatar = FindAvatar(rigPath);
-            if (avatar == null)
-            {
-                row.AvatarLine = "Avatar: none found on " + rigPath + ".";
-                row.Problems.Add(row.RigName + " at " + rigPath + ": no Avatar. Fix: set the model Rig to Humanoid and press Apply, then run Tools/SA/Animation Library/Audit and Bake again.");
-            }
-            else if (!avatar.isHuman)
-            {
-                row.AvatarLine = "Avatar '" + avatar.name + "' is not Humanoid, so it cannot bake.";
-                row.Problems.Add(row.RigName + " at " + rigPath + ": Avatar '" + avatar.name + "' is not Humanoid. Fix: change the model Rig Animation Type to Humanoid, then run Tools/SA/Animation Library/Audit and Bake again.");
-            }
-            else if (!avatar.isValid)
-            {
-                row.AvatarLine = "Avatar '" + avatar.name + "' is Humanoid but failed validation.";
-                row.Problems.Add(row.RigName + " at " + rigPath + ": Avatar '" + avatar.name + "' failed validation. Fix: reimport the model, then run Tools/SA/Animation Library/Audit and Bake again.");
-            }
-            else
-            {
-                row.AvatarLine = "Avatar '" + avatar.name + "' is Humanoid and valid.";
-            }
-            var byName = new Dictionary<string, AnimationClip>(StringComparer.Ordinal);
-            foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(rigPath))
-            {
-                var take = asset as AnimationClip;
-                if (take != null && !byName.ContainsKey(take.name))
-                    byName.Add(take.name, take);
-            }
-            foreach (var take in takes)
-            {
-                if (!TryFindTake(byName, take, out var clip) || clip == null)
-                {
-                    row.Problems.Add(row.RigName + " at " + rigPath + ": take '" + take + "' not found. Fix: check the take name in the model import settings, then run Tools/SA/Animation Library/Audit and Bake again.");
-                    continue;
-                }
-                CheckRate(row, clip);
-                row.Clips.Add(clip);
-            }
-            row.Approved = avatar != null && avatar.isHuman && avatar.isValid && row.Clips.Count > 0;
-            return row;
-        }
-
-        static RigRow AuditKyle()
-        {
-            var kyleModel = FindSampleAssetPath("Robot Kyle.fbx");
-            var row = new RigRow { RigPath = kyleModel, RigName = DisplayName(kyleModel) };
-            row.Model = string.IsNullOrEmpty(kyleModel) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(kyleModel);
-            if (row.Model == null)
-            {
-                row.Problems.Add(row.RigName + " at " + kyleModel + ": model asset missing. Fix: restore the asset, then run Tools/SA/Animation Library/Audit and Bake again.");
-                row.AvatarLine = "Avatar: no model to read.";
-                row.Approved = false;
-                return row;
-            }
-            var avatar = FindAvatar(kyleModel);
-            if (avatar == null)
-            {
-                row.AvatarLine = "Avatar: none found on " + kyleModel + ".";
-                row.Problems.Add(row.RigName + " at " + kyleModel + ": no Avatar. Fix: set the model Rig to Humanoid and press Apply, then run Tools/SA/Animation Library/Audit and Bake again.");
-            }
-            else if (!avatar.isHuman)
-            {
-                row.AvatarLine = "Avatar '" + avatar.name + "' is not Humanoid, so it cannot bake.";
-                row.Problems.Add(row.RigName + " at " + kyleModel + ": Avatar '" + avatar.name + "' is not Humanoid. Fix: change the model Rig Animation Type to Humanoid, then run Tools/SA/Animation Library/Audit and Bake again.");
-            }
-            else if (!avatar.isValid)
-            {
-                row.AvatarLine = "Avatar '" + avatar.name + "' is Humanoid but failed validation.";
-                row.Problems.Add(row.RigName + " at " + kyleModel + ": Avatar '" + avatar.name + "' failed validation. Fix: reimport the model, then run Tools/SA/Animation Library/Audit and Bake again.");
-            }
-            else
-            {
-                row.AvatarLine = "Avatar '" + avatar.name + "' is Humanoid and valid.";
-            }
-            foreach (var anim in KyleAnimNames)
-            {
-                var animPath = FindSampleAssetPath(anim);
-                var clip = string.IsNullOrEmpty(animPath) ? null : AssetDatabase.LoadAssetAtPath<AnimationClip>(animPath);
-                if (clip == null)
-                {
-                    row.Problems.Add(row.RigName + " at " + animPath + ": animation missing. Fix: restore the asset, then run Tools/SA/Animation Library/Audit and Bake again.");
-                    continue;
-                }
-                CheckRate(row, clip);
-                row.Clips.Add(clip);
-            }
-            row.Approved = avatar != null && avatar.isHuman && avatar.isValid && row.Clips.Count > 0;
-            return row;
-        }
-
-        static void CheckRate(RigRow row, AnimationClip clip)
-        {
-            if (clip.frameRate <= 0f)
-                row.Problems.Add(clip.name + " at " + AssetDatabase.GetAssetPath(clip) + ": imported frame rate is zero. Fix: reimport the animation, then run Tools/SA/Animation Library/Audit and Bake again.");
-        }
-
-        static bool TryFindTake(Dictionary<string, AnimationClip> byName, string take, out AnimationClip clip)
-        {
-            if (byName.TryGetValue(take, out clip) && clip != null)
-                return true;
-            foreach (var pair in byName)
-            {
-                if (pair.Value == null || pair.Key.StartsWith("__preview__", StringComparison.Ordinal))
-                    continue;
-                var bar = pair.Key.LastIndexOf('|');
-                if (bar >= 0 && string.Equals(pair.Key.Substring(bar + 1), take, StringComparison.Ordinal))
-                {
-                    clip = pair.Value;
-                    return true;
-                }
-            }
-            clip = null;
-            return false;
-        }
-
-        static Avatar FindAvatar(string rigPath)
-        {
-            foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(rigPath))
-            {
-                var avatar = asset as Avatar;
-                if (avatar != null)
-                    return avatar;
-            }
-            return null;
-        }
-
-        static string DisplayName(string assetPath)
-        {
-            return System.IO.Path.GetFileNameWithoutExtension(assetPath);
         }
 
         void Bake()
         {
-            if (rows == null)
-            {
-                Debug.LogWarning("SA: Audit and Bake: nothing to bake. Press Audit first, then press Bake Approved again.");
-                return;
-            }
-            var approved = new List<RigRow>();
-            var clips = new List<AnimationClip>();
+            var approved = new List<(GameObject Model, List<AnimationClip> Clips)>();
             foreach (var row in rows)
-            {
-                if (!row.Approved)
-                    continue;
-                approved.Add(row);
-                foreach (var clip in row.Clips)
-                    if (clip != null && !clips.Contains(clip))
-                        clips.Add(clip);
-            }
-            if (approved.Count == 0 || clips.Count == 0)
-            {
-                Debug.LogWarning("SA: Audit and Bake: no rig approved. Tick Approve on a rig with a valid Avatar, then press Bake Approved again.");
-                return;
-            }
-            var previous = Selection.objects;
-            Selection.objects = clips.ToArray();
-            EditorUtility.DisplayProgressBar("SA: Baking approved animations", approved.Count + " rigs, " + clips.Count + " clips", 0.5f);
+                if (row.Approved)
+                    approved.Add((row.Source.Model, row.Source.Clips));
+            EditorUtility.DisplayProgressBar("SA: Baking approved animations", "Sampling the assigned clips", 0.5f);
             try
             {
-                EditorApplication.ExecuteMenuItem(ExtractMenu);
+                var wrote = CanonicalBakeExtract.Extract(approved);
+                result = $"Wrote {wrote} clips. Manifest at {ManifestPath}.";
             }
             finally
             {
                 EditorUtility.ClearProgressBar();
-                Selection.objects = previous;
-            }
-            results = new List<string>();
-            foreach (var row in approved)
-            {
-                var line = row.RigName + ": baked " + row.Clips.Count + " clips. Manifest: " + ManifestPath + ".";
-                results.Add(line);
-                Debug.Log("SA: " + line + " Open " + ManifestPath + " to review the slice.", row.Model);
             }
         }
     }

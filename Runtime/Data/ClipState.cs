@@ -25,6 +25,8 @@ namespace SA
         internal MaskId(ushort index) => Index = index;
 
         public static MaskId Full => new MaskId(0);
+        public static MaskId None => new MaskId(ushort.MaxValue);
+        public bool IsNone => Index == ushort.MaxValue;
         public bool Is(MaskId other) => Index == other.Index;
     }
 

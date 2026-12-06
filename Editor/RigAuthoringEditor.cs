@@ -29,7 +29,7 @@ namespace SA.Editor
             }
             serializedObject.Update();
             EditorGUILayout.PropertyField(serializedObject.FindProperty("AnimationLibraries"), new GUIContent("Animation packs"), true);
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("Autoplay"), new GUIContent("Start animation", "Plays from the first frame until a motion or your code picks another clip."));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("Autoplay"), new GUIContent("Start animation", "Plays at scene start. Uses the source clip’s Loop Time setting."));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("InPlace"), new GUIContent("In place by default", "Remove the clips' forward travel so the character stays where it stands."));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("Inertialize"), new GUIContent("Smooth transitions", "On: a clip switch is a cut smoothed by inertialization, with no blending. Off: switches cross-fade."));
             var settings = rig.GetComponent<IFootIKSettings>() as Component;

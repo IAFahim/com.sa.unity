@@ -4,6 +4,7 @@ using Unity.Entities;
 using Unity.Entities.Hybrid.Baking;
 using Unity.Mathematics;
 using Unity.Rendering;
+using Unity.Transforms;
 using UnityEditor;
 using UnityEngine;
 
@@ -13,6 +14,7 @@ namespace SA.Editor
     internal struct BakedBone : IBufferElementData
     {
         public Entity Value;
+        public bool NeedsPostTransform;
     }
 
     [TemporaryBakingType]
@@ -34,7 +36,9 @@ namespace SA.Editor
             foreach (var bone in authoring.ExtraBones)
                 if (bone != null)
                     DependsOn(bone);
-            var animator = GetComponentInChildren<Animator>();
+            foreach (var nested in GetComponentsInChildren<RigAuthoring>())
+                DependsOn(nested);
+            var animator = RigBuilder.RigAnimator(root);
             if (animator != null)
             {
                 DependsOn(animator);
@@ -46,6 +50,8 @@ namespace SA.Editor
                     DependsOn(source);
             foreach (var motion in authoring.GetComponents<IMotionClips>())
                 DependsOn((UnityEngine.Object)motion);
+            foreach (var source in authoring.GetComponents<IRigClipSource>())
+                DependsOn((UnityEngine.Object)source);
             var features = authoring.GetComponents<ICpuPoseFeature>();
             foreach (var feature in features)
                 DependsOn((UnityEngine.Object)feature);
@@ -70,7 +76,7 @@ namespace SA.Editor
             var skins = new List<SkinAuthoring>();
             var meshes = new List<Mesh>();
             foreach (var skin in GetComponentsInChildren<SkinAuthoring>())
-                if (skin.Rig == authoring)
+                if (skin.Rig == authoring && RigBuilder.InRig(root, skin.transform))
                 {
                     DependsOn(skin);
                     var filter = GetComponent<MeshFilter>(skin);
@@ -93,8 +99,12 @@ namespace SA.Editor
             foreach (var mask in masks)
                 if (!names.Add("mask:" + mask.name))
                     errors.Add($"two masks are named '{mask.name}'. Mask names must be unique per rig.");
-            if (GetComponentsInChildren<SkinnedMeshRenderer>().Length > 0)
-                errors.Add("a SkinnedMeshRenderer is still under the rig. Run Tools/SA/Convert Skinned Mesh Renderers.");
+            foreach (var meshRenderer in GetComponentsInChildren<SkinnedMeshRenderer>())
+                if (RigBuilder.InRig(root, meshRenderer.transform))
+                {
+                    errors.Add("a SkinnedMeshRenderer is still under the rig. Run Tools/SA/Convert Skinned Mesh Renderers.");
+                    break;
+                }
 
             var skeleton = RigBuilder.Skeleton(root, clips, skins, errors, authoring.ExtraBones);
             var skeletonSet = new HashSet<Transform>(skeleton);
@@ -111,7 +121,7 @@ namespace SA.Editor
             var cpu = authoring.Engine == Engine.Cpu || authoring.FootIK || features.Length > 0;
             if (!cpu)
                 foreach (var renderer in GetComponentsInChildren<Renderer>())
-                    if (!renderer.TryGetComponent<SkinAuthoring>(out _) && Draws(renderer))
+                    if (RigBuilder.InRig(root, renderer.transform) && !renderer.TryGetComponent<SkinAuthoring>(out _) && Draws(renderer))
                         for (var t = renderer.transform; t != null && t != root; t = t.parent)
                             if (skeletonSet.Contains(t))
                             {
@@ -119,6 +129,9 @@ namespace SA.Editor
                                 break;
                             }
 
+            foreach (var clip in clips)
+                if (!RigBuilder.FitsClipBudget(clip, authoring.SampleRate, skeleton.Count))
+                    errors.Add($"clip '{clip.name}' exceeds the sampling memory limit. Lower SampleRate or shorten the clip.");
             if (errors.Count > 0)
             {
                 foreach (var error in errors)
@@ -138,11 +151,12 @@ namespace SA.Editor
             var clipAssets = AddBuffer<ClipAsset>(entity);
             var humanoid = animator != null && animator.avatar != null && animator.avatar.isHuman;
             var footIKClips = AnimationDiscovery.FootIKClips(authoring);
+            var nonuniform = new bool[skeleton.Count];
             foreach (var clip in clips)
             {
                 var inPlace = authoring.IsInPlace(clip);
                 var footIK = authoring.AppliesFootIK(clip, footIKClips.Contains(clip));
-                var sampleRate = RigBuilder.ResolveSampleRate(clip, authoring.SampleRate);
+                var sampleRate = authoring.SampleRate;
                 var id = RigBuilder.ClipKey(root, clip, sampleRate, rigId, inPlace, authoring.MotionBone, footIK);
                 var fit = ClipCompatibility.Of(clip.isHumanMotion, humanoid);
                 if (fit != ClipFit.Fits)
@@ -156,6 +170,8 @@ namespace SA.Editor
                             Debug.LogWarning($"SA: {authoring.name}: clip '{clip.name}' {note}", authoring);
                     AddBlobAssetWithCustomHash(ref asset, id);
                 }
+                if (cpu)
+                    RecordScaleChannels(ref asset.Value, nonuniform);
                 clipAssets.Add(new ClipAsset { Value = asset, NameHash = RigBuilder.Hash(AnimationDiscovery.Name(authoring, clip, clips)), FootIK = authoring.UsesFootIK(clip) ? 1f : 0f, Mirror = authoring.IsMirrored(clip) });
             }
             var maskAssets = AddBuffer<MaskAsset>(entity);
@@ -191,7 +207,7 @@ namespace SA.Editor
                 {
                     Clip = new ClipId((ushort)clips.IndexOf(authoring.Autoplay)),
                     Mask = MaskId.Full,
-                    Wrap = Wrap.Loop,
+                    Wrap = authoring.Autoplay.isLooping ? Wrap.Loop : Wrap.Clamp,
                     Speed = 1f,
                     Weight = 1f,
                     Fade = 1f
@@ -221,13 +237,14 @@ namespace SA.Editor
             if (authoring.Inertialize)
                 AddBuffer<TransitionIntent>(entity);
             var baked = AddBuffer<BakedBone>(entity);
-            foreach (var bone in boneEntities)
-                baked.Add(new BakedBone { Value = bone });
+            for (var b = 0; b < boneEntities.Length; b++)
+                baked.Add(new BakedBone { Value = boneEntities[b], NeedsPostTransform = nonuniform[b] });
 
             var bakedClips = new List<BlobAssetReference<Clip>>(clipAssets.Length);
             for (var i = 0; i < clipAssets.Length; i++)
                 bakedClips.Add(clipAssets[i].Value);
             RigBuilder.MotionEnvelope(ref rig.Value, bakedClips, out var minDelta, out var maxDelta);
+            RigBuilder.BoneMotionLimits(ref rig.Value, bakedClips, out var translationLimits, out var scaleLimits);
             var skinEntries = new List<BakedSkin>();
             for (var i = 0; i < skins.Count; i++)
             {
@@ -242,12 +259,33 @@ namespace SA.Editor
                 {
                     Renderer = GetEntity(skins[i], TransformUsageFlags.Dynamic),
                     Skin = skin,
-                    Bounds = RigBuilder.ExpandedBounds(skins[i].LocalBounds, meshFromRig, minDelta, maxDelta)
+                    Bounds = RigBuilder.SkinBounds(RigBuilder.ExpandedBounds(skins[i].LocalBounds, meshFromRig, minDelta, maxDelta),
+                        meshes[i], ref skin.Value, translationLimits, scaleLimits)
                 });
             }
             var bakedSkins = AddBuffer<BakedSkin>(entity);
             foreach (var entry in skinEntries)
                 bakedSkins.Add(entry);
+        }
+
+        static void RecordScaleChannels(ref Clip clip, bool[] channels)
+        {
+            for (var b = 0; b < channels.Length; b++)
+            {
+                var scale = clip.Reference[b].Scale;
+                channels[b] |= scale.x != scale.y || scale.x != scale.z;
+                for (var index = b; index < clip.Samples.Length && !channels[b]; index += channels.Length)
+                {
+                    scale = clip.Samples[index].Scale;
+                    channels[b] = scale.x != scale.y || scale.x != scale.z;
+                    if (index >= clip.Tangents.Length)
+                        continue;
+                    var tangent = clip.Tangents[index];
+                    var before = new float3(tangent.ScaleIn);
+                    var after = new float3(tangent.ScaleOut);
+                    channels[b] |= before.x != before.y || before.x != before.z || after.x != after.y || after.x != after.z;
+                }
+            }
         }
 
         static bool Draws(Renderer renderer) =>
@@ -305,6 +343,12 @@ namespace SA.Editor
                         foreach (var additional in EntityManager.GetBuffer<AdditionalEntitiesBakingData>(skin.Renderer))
                             Bind(ref commands, additional.Value, skin, entity);
                 }
+            var postTransforms = new HashSet<Entity>();
+            foreach (var bones in SystemAPI.Query<DynamicBuffer<BakedBone>>().WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
+                foreach (var bone in bones)
+                    if (bone.NeedsPostTransform && EntityManager.Exists(bone.Value)
+                        && !EntityManager.HasComponent<PostTransformMatrix>(bone.Value) && postTransforms.Add(bone.Value))
+                        commands.AddComponent(bone.Value, new PostTransformMatrix { Value = float4x4.identity });
             commands.Playback(EntityManager);
         }
 

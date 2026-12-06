@@ -1,8 +1,10 @@
+using System;
 using SA.Motion.Inertialization;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
+using Unity.Jobs;
 using Unity.Mathematics;
 using Unity.Transforms;
 
@@ -38,9 +40,14 @@ namespace SA
         public static void Apply(Entity entity, in BonePose pose, ref ComponentLookup<LocalTransform> transforms, ref ComponentLookup<PostTransformMatrix> postTransforms)
         {
             var uniform = pose.Scale.x;
-            transforms[entity] = LocalTransform.FromPositionRotationScale(pose.Position, pose.Rotation, uniform);
             if (postTransforms.HasComponent(entity))
-                postTransforms[entity] = new PostTransformMatrix { Value = float4x4.Scale(uniform != 0f ? pose.Scale / uniform : 1f) };
+            {
+                var nonuniform = uniform != pose.Scale.y || uniform != pose.Scale.z;
+                postTransforms[entity] = new PostTransformMatrix { Value = nonuniform ? float4x4.Scale(pose.Scale) : float4x4.identity };
+                if (nonuniform)
+                    uniform = 1f;
+            }
+            transforms[entity] = LocalTransform.FromPositionRotationScale(pose.Position, pose.Rotation, uniform);
         }
     }
 
@@ -48,14 +55,54 @@ namespace SA
     [UpdateAfter(typeof(PlaybackSystem))]
     public partial struct CpuPoseSystem : ISystem
     {
+        NativeHashMap<Entity, Entity> owners;
+
+        public void OnCreate(ref SystemState state) =>
+            owners = new NativeHashMap<Entity, Entity>(128, Allocator.Persistent);
+
+        public void OnDestroy(ref SystemState state)
+        {
+            state.Dependency.Complete();
+            owners.Dispose();
+        }
+
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
             var transforms = SystemAPI.GetComponentLookup<LocalTransform>();
             var postTransforms = SystemAPI.GetComponentLookup<PostTransformMatrix>();
             var driven = SystemAPI.GetComponentLookup<PoseDriven>(true);
-            state.Dependency = new PoseJob { Transforms = transforms, PostTransforms = postTransforms, Driven = driven }.ScheduleParallel(state.Dependency);
-            state.Dependency = new InertialPoseJob { DeltaTime = SystemAPI.Time.DeltaTime, Transforms = transforms, PostTransforms = postTransforms, Driven = driven }.ScheduleParallel(state.Dependency);
+            var cleared = new ClearOwners { Owners = owners }.Schedule(state.Dependency);
+            var collected = new CollectOwners { Owners = owners }.Schedule(cleared);
+            state.Dependency = new PoseJob { Transforms = transforms, PostTransforms = postTransforms, Driven = driven, Owners = owners }.ScheduleParallel(collected);
+            state.Dependency = new InertialPoseJob { DeltaTime = SystemAPI.Time.DeltaTime, Transforms = transforms, PostTransforms = postTransforms, Driven = driven, Owners = owners }.ScheduleParallel(state.Dependency);
+        }
+
+        [BurstCompile]
+        struct ClearOwners : IJob
+        {
+            public NativeHashMap<Entity, Entity> Owners;
+
+            public void Execute() => Owners.Clear();
+        }
+
+        [BurstCompile]
+        [WithAll(typeof(CpuEngine))]
+        partial struct CollectOwners : IJobEntity
+        {
+            public NativeHashMap<Entity, Entity> Owners;
+
+            void Execute(Entity rig, in DynamicBuffer<BoneEntity> bones)
+            {
+                for (var b = 0; b < bones.Length; b++)
+                {
+                    var entity = bones[b].Value;
+                    if (entity == Entity.Null)
+                        continue;
+                    if (!Owners.TryAdd(entity, rig) && Owners[entity] != rig)
+                        Owners[entity] = Entity.Null;
+                }
+            }
         }
 
         [BurstCompile]
@@ -66,20 +113,24 @@ namespace SA
             [NativeDisableParallelForRestriction] public ComponentLookup<LocalTransform> Transforms;
             [NativeDisableParallelForRestriction] public ComponentLookup<PostTransformMatrix> PostTransforms;
             [ReadOnly] public ComponentLookup<PoseDriven> Driven;
+            [ReadOnly] public NativeHashMap<Entity, Entity> Owners;
 
-            void Execute(in Rig rig, in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in DynamicBuffer<ClipState> states, in DynamicBuffer<BoneEntity> bones)
+            void Execute(Entity rigEntity, in Rig rig, in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in DynamicBuffer<ClipState> states, in DynamicBuffer<BoneEntity> bones)
             {
                 if (!rig.Value.IsCreated)
                     return;
                 ref var blob = ref rig.Value.Value;
                 var view = states.AsNativeArray().AsReadOnlySpan();
+                Span<int> order = stackalloc int[view.Length];
+                var ordered = order.Slice(0, Evaluation.OrderOverrides(view, order));
                 var count = math.min(bones.Length, blob.Bones.Length);
                 for (var b = 0; b < count; b++)
                 {
                     var entity = bones[b].Value;
-                    if (!Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
+                    if (!Owners.TryGetValue(entity, out var owner) || owner != rigEntity
+                        || !Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
                         continue;
-                    var pose = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), masks.AsNativeArray().AsReadOnlySpan(), view, b);
+                    var pose = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), masks.AsNativeArray().AsReadOnlySpan(), view, ordered, b);
                     BoneWrite.Apply(entity, pose, ref Transforms, ref PostTransforms);
                 }
             }
@@ -94,13 +145,16 @@ namespace SA
             [NativeDisableParallelForRestriction] public ComponentLookup<LocalTransform> Transforms;
             [NativeDisableParallelForRestriction] public ComponentLookup<PostTransformMatrix> PostTransforms;
             [ReadOnly] public ComponentLookup<PoseDriven> Driven;
+            [ReadOnly] public NativeHashMap<Entity, Entity> Owners;
 
-            void Execute(in Rig rig, in TimeScale scale, in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in DynamicBuffer<ClipState> states, in DynamicBuffer<BoneEntity> bones, ref DynamicBuffer<TransitionIntent> intents, ref DynamicBuffer<BoneTransition> transitions)
+            void Execute(Entity rigEntity, in Rig rig, in TimeScale scale, in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in DynamicBuffer<ClipState> states, in DynamicBuffer<BoneEntity> bones, ref DynamicBuffer<TransitionIntent> intents, ref DynamicBuffer<BoneTransition> transitions)
             {
                 if (!rig.Value.IsCreated)
                     return;
                 ref var blob = ref rig.Value.Value;
                 var view = states.AsNativeArray().AsReadOnlySpan();
+                Span<int> order = stackalloc int[view.Length];
+                var ordered = order.Slice(0, Evaluation.OrderOverrides(view, order));
                 var maskView = masks.AsNativeArray().AsReadOnlySpan();
                 var pending = intents.AsNativeArray().AsReadOnlySpan();
                 var delta = math.abs(DeltaTime * scale.Value);
@@ -118,7 +172,8 @@ namespace SA
                     var parentNow = tracking && linked ? drawn[parent] : float3x3.identity;
                     var parentBefore = beginning && linked ? outgoing[parent] : float3x3.identity;
                     var entity = bones[b].Value;
-                    if (!Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
+                    if (!Owners.TryGetValue(entity, out var owner) || owner != rigEntity
+                        || !Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
                     {
                         if (!tracking)
                             continue;
@@ -130,7 +185,7 @@ namespace SA
                         continue;
                     }
                     ref var transition = ref transitions.ElementAt(b);
-                    var destination = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), maskView, view, b);
+                    var destination = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), maskView, view, ordered, b);
                     if (beginning)
                         outgoing[b] = math.mul(parentBefore, Inertial.Linear(transition, destination));
                     var begin = Inertial.Begins(pending, maskView, b, out var seconds);

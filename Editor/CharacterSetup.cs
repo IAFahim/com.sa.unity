@@ -128,33 +128,64 @@ namespace SA.Editor
         {
             if (source == null || source.HasProperty("_SaSkin"))
                 return source;
+            return ConvertMaterial(source, false);
+        }
+
+        [MenuItem("Assets/Refresh SA Material from Source…", true)]
+        static bool CanRefreshMaterial() =>
+            Selection.activeObject is Material source && !source.HasProperty("_SaSkin")
+            && AssetDatabase.LoadAssetAtPath<Material>(MaterialPath(source)) != null;
+
+        [MenuItem("Assets/Refresh SA Material from Source…")]
+        static void RefreshMaterial()
+        {
+            if (!(Selection.activeObject is Material source))
+                return;
+            var path = MaterialPath(source);
+            var target = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (target == null || !EditorUtility.DisplayDialog("Refresh SA Material from Source",
+                $"Replace the saved properties of '{target.name}' at '{path}' with properties from '{source.name}'?",
+                "Refresh Material", "Cancel"))
+                return;
+            var refreshed = ConvertMaterial(source, true);
+            if (refreshed == target)
+                Debug.Log($"SA: refreshed '{target.name}' from '{source.name}'.", target);
+        }
+
+        static string MaterialPath(Material source)
+        {
+            AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source, out string guid, out long localId);
+            var key = string.IsNullOrEmpty(guid) ? source.GetEntityId().GetHashCode().ToString() : guid + "_" + localId;
+            return "Assets/SA/Materials/" + key + ".mat";
+        }
+
+        static Material ConvertMaterial(Material source, bool refresh)
+        {
+            var path = MaterialPath(source);
+            var material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (material != null && !refresh)
+                return material;
             var graph = ShaderGraphSkinning.SkinnedShader(source.shader);
             var shader = graph != null ? graph : AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.sa.unity/Runtime/Shaders/Skinned Lit.shader");
             if (shader == null)
                 return source;
-            EnsureFolder("Assets/SA/Materials");
-            AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source, out string guid, out long localId);
-            var key = string.IsNullOrEmpty(guid) ? source.GetEntityId().GetHashCode().ToString() : guid + "_" + localId;
-            var path = "Assets/SA/Materials/" + key + ".mat";
-            var material = AssetDatabase.LoadAssetAtPath<Material>(path);
             var created = material == null;
             if (created)
-                material = new Material(shader) { name = source.name + " SA", enableInstancing = true };
+                material = new Material(shader);
             else
-            {
-                material.shader = shader;
-                material.name = source.name + " SA";
-                material.enableInstancing = true;
-            }
+                Undo.RecordObject(material, "Refresh SA Material from Source");
+            material.shader = shader;
+            material.name = source.name + " SA";
             if (graph != null)
-            {
                 material.CopyPropertiesFromMaterial(source);
-                material.enableInstancing = true;
-            }
             else
                 CopyLitProperties(source, material);
+            material.enableInstancing = true;
             if (created)
+            {
+                EnsureFolder("Assets/SA/Materials");
                 AssetDatabase.CreateAsset(material, path);
+            }
             else
                 EditorUtility.SetDirty(material);
             return material;

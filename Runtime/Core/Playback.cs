@@ -94,6 +94,8 @@ namespace SA
 
         static void Converge(ref DynamicBuffer<ClipState> states, byte layer, ReadOnlySpan<ClipId> clips, ReadOnlySpan<float> weights, float seconds, bool synced, in PlayOptions options)
         {
+            if (options.Mask.IsNone)
+                return;
             var count = math.min(clips.Length, weights.Length);
             Span<bool> keep = stackalloc bool[states.Length + count];
             keep.Clear();

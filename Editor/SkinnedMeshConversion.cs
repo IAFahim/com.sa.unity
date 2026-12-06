@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -20,6 +21,10 @@ namespace SA.Editor
 
         public static int ConvertPrefab(string path)
         {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (prefab == null || !EditorUtility.DisplayDialog("Convert Skinned Mesh Renderers",
+                $"Replace the skinned renderers in the saved prefab '{path}'?", "Convert Prefab", "Cancel"))
+                return 0;
             var contents = PrefabUtility.LoadPrefabContents(path);
             try
             {
@@ -51,10 +56,18 @@ namespace SA.Editor
                 Undo.RegisterFullObjectHierarchyUndo(animator.gameObject, "Deoptimize Transform Hierarchy");
                 AnimatorUtility.DeoptimizeTransformHierarchy(animator.gameObject);
             }
+            var groups = new Dictionary<LODGroup, LOD[]>();
+            foreach (var group in rig.GetComponentsInParent<LODGroup>(true))
+                groups[group] = group.GetLODs();
+            foreach (var group in rig.GetComponentsInChildren<LODGroup>(true))
+                groups[group] = group.GetLODs();
             var converted = 0;
             foreach (var smr in rig.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
+                if (!RigBuilder.InRig(rig.transform, smr.transform))
+                    continue;
                 var target = smr.gameObject;
+                var enabled = smr.enabled;
                 var mesh = smr.sharedMesh;
                 var materials = smr.sharedMaterials;
                 var bones = smr.bones;
@@ -66,12 +79,23 @@ namespace SA.Editor
                 var layers = smr.renderingLayerMask;
                 var probes = smr.lightProbeUsage;
                 var reflections = smr.reflectionProbeUsage;
+                var mappings = new List<(Renderer[] renderers, int index)>();
+                foreach (var group in groups)
+                    foreach (var lod in group.Value)
+                        for (var i = 0; i < lod.renderers.Length; i++)
+                            if (lod.renderers[i] == smr)
+                                mappings.Add((lod.renderers, i));
                 Undo.DestroyObjectImmediate(smr);
                 if (!target.TryGetComponent(out MeshFilter filter))
                     filter = Undo.AddComponent<MeshFilter>(target);
+                Undo.RecordObject(filter, "Convert Skinned Mesh Renderer");
                 filter.sharedMesh = mesh;
                 if (!target.TryGetComponent(out MeshRenderer renderer))
                     renderer = Undo.AddComponent<MeshRenderer>(target);
+                Undo.RecordObject(renderer, "Convert Skinned Mesh Renderer");
+                renderer.enabled = enabled;
+                foreach (var mapping in mappings)
+                    mapping.renderers[mapping.index] = renderer;
                 renderer.sharedMaterials = materials;
                 renderer.shadowCastingMode = shadows;
                 renderer.receiveShadows = receiveShadows;
@@ -80,15 +104,23 @@ namespace SA.Editor
                 renderer.reflectionProbeUsage = reflections;
                 if (!target.TryGetComponent(out SkinAuthoring skin))
                     skin = Undo.AddComponent<SkinAuthoring>(target);
+                Undo.RecordObject(skin, "Convert Skinned Mesh Renderer");
                 skin.Rig = rig;
                 skin.Bones = bones;
                 skin.LocalBounds = bounds;
                 EditorUtility.SetDirty(target);
                 converted++;
             }
+            if (converted > 0)
+                foreach (var group in groups)
+                {
+                    Undo.RecordObject(group.Key, "Preserve Character LODs");
+                    group.Key.SetLODs(group.Value);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(group.Key);
+                }
             foreach (var mr in rig.GetComponentsInChildren<MeshRenderer>(true))
             {
-                if (mr.transform == rig.transform || mr.TryGetComponent<SkinAuthoring>(out _))
+                if (mr.transform == rig.transform || !RigBuilder.InRig(rig.transform, mr.transform) || mr.TryGetComponent<SkinAuthoring>(out _))
                     continue;
                 if (!mr.TryGetComponent<MeshFilter>(out var filter) || filter.sharedMesh == null || filter.sharedMesh.vertexCount == 0)
                     continue;

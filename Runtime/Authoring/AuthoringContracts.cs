@@ -8,6 +8,11 @@ namespace SA
         void CollectClips(List<AnimationClip> clips);
     }
 
+    public interface IRigClipSource
+    {
+        void CollectClips(List<AnimationClip> clips);
+    }
+
     public interface ICpuPoseFeature
     {
     }

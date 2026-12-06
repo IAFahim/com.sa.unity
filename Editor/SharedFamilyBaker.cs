@@ -651,7 +651,10 @@ namespace SA.Editor
             }
             foreach (var clip in clips)
                 DependsOn(clip);
-            var animator = rig.GetComponentInChildren<Animator>(true);
+            var root = rig.transform;
+            foreach (var nested in rig.GetComponentsInChildren<RigAuthoring>(true))
+                DependsOn(nested);
+            var animator = RigBuilder.RigAnimator(root);
             if (animator != null)
             {
                 DependsOn(animator);
@@ -659,7 +662,7 @@ namespace SA.Editor
             }
             var skins = new List<SkinAuthoring>();
             foreach (var skin in rig.GetComponentsInChildren<SkinAuthoring>())
-                if (skin.Rig == rig || skin.Rig == null)
+                if (RigBuilder.InRig(root, skin.transform) && (skin.Rig == rig || skin.Rig == null))
                 {
                     DependsOn(skin);
                     var filter = skin.GetComponent<MeshFilter>();
@@ -676,7 +679,6 @@ namespace SA.Editor
                 Debug.LogError("SA: " + authoring.name + " at '" + AssetPath(authoring) + "': SampleRate must be greater than 0. Fix: set SampleRate on '" + rig.name + "', then rebake.", authoring);
                 return;
             }
-            var root = rig.transform;
             var errors = new List<string>();
             var skeleton = RigBuilder.Skeleton(root, clips, skins, errors, rig.ExtraBones);
             var skeletonSet = new HashSet<Transform>(skeleton);

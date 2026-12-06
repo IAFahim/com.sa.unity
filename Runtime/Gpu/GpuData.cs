@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
@@ -97,6 +98,25 @@ namespace SA
             uploaded = 0;
         }
 
+        static readonly int SourceId = Shader.PropertyToID("_Source");
+        static readonly int DestinationId = Shader.PropertyToID("_Destination");
+        static readonly int CopyCountId = Shader.PropertyToID("_CopyCount");
+
+        public void GrowPreserving(CommandBuffer commands, ComputeShader shader, int kernel, int count)
+        {
+            if (count <= Buffer.count)
+                return;
+            var previous = Buffer;
+            Buffer = Create(math.max(count, previous.count * 3 / 2));
+            commands.Clear();
+            commands.SetComputeBufferParam(shader, kernel, SourceId, previous);
+            commands.SetComputeBufferParam(shader, kernel, DestinationId, Buffer);
+            commands.SetComputeIntParam(shader, CopyCountId, previous.count);
+            commands.DispatchCompute(shader, kernel, (previous.count + 63) / 64, 1, 1);
+            Graphics.ExecuteCommandBuffer(commands);
+            previous.Dispose();
+        }
+
         public void Sync(CommandBuffer commands, NativeList<T> source)
         {
             Reserve(source.Length);
@@ -114,10 +134,103 @@ namespace SA
         public void Dispose() => Buffer.Dispose();
     }
 
+    internal sealed class GpuSkinResources : IDisposable
+    {
+        static GpuSkinResources current;
+
+        internal static bool Active => current != null;
+        readonly List<Range> matrices = new List<Range>();
+        readonly List<Range> influences = new List<Range>();
+        readonly CommandBuffer commands = new CommandBuffer { name = "SA skin buffer resize" };
+        readonly ComputeShader shader;
+        readonly int copyMatrices;
+        readonly int copyInfluences;
+
+        public readonly GpuArray<float4x4> Matrices = new GpuArray<float4x4>();
+        public readonly GpuArray<uint4> Influences = new GpuArray<uint4>();
+
+        public sealed class Range
+        {
+            public int Start;
+            public int Capacity;
+        }
+
+        GpuSkinResources(ComputeShader shader)
+        {
+            this.shader = shader;
+            copyMatrices = shader.FindKernel("CopySkinMatrices");
+            copyInfluences = shader.FindKernel("CopySkinInfluences");
+            Matrices.Buffer.SetData(new[] { GpuFrame.Identity });
+            Influences.Buffer.SetData(new[] { uint4.zero });
+            Bind();
+        }
+
+        public static GpuSkinResources Acquire(ComputeShader shader, Range matrixRange, Range influenceRange)
+        {
+            current ??= new GpuSkinResources(shader);
+            current.matrices.Add(matrixRange);
+            current.influences.Add(influenceRange);
+            return current;
+        }
+
+        public void Release(Range matrixRange, Range influenceRange)
+        {
+            matrices.Remove(matrixRange);
+            influences.Remove(influenceRange);
+            if (matrices.Count == 0)
+            {
+                current = null;
+                Dispose();
+            }
+        }
+
+        public void Reserve(Range matrixRange, int matrixCount, Range influenceRange, int influenceCount)
+        {
+            Matrices.GrowPreserving(commands, shader, copyMatrices, Place(matrices, matrixRange, matrixCount));
+            Influences.GrowPreserving(commands, shader, copyInfluences, Place(influences, influenceRange, influenceCount));
+            Bind();
+        }
+
+        static int Place(List<Range> ranges, Range range, int count)
+        {
+            if (count <= range.Capacity)
+                return range.Start + range.Capacity;
+            var start = 1;
+            var moved = true;
+            while (moved)
+            {
+                moved = false;
+                foreach (var other in ranges)
+                {
+                    if (other == range || other.Capacity == 0 || other.Start + other.Capacity <= start || start + count <= other.Start)
+                        continue;
+                    start = other.Start + other.Capacity;
+                    moved = true;
+                }
+            }
+            range.Start = start;
+            range.Capacity = count;
+            return start + count;
+        }
+
+        void Bind()
+        {
+            Shader.SetGlobalBuffer("_SaSkinMatrices", Matrices.Buffer);
+            Shader.SetGlobalBuffer("_SaInfluences", Influences.Buffer);
+        }
+
+        public void Dispose()
+        {
+            Matrices.Dispose();
+            Influences.Dispose();
+            commands.Release();
+        }
+    }
+
     internal sealed class GpuRegistry : IDisposable
     {
         public NativeHashMap<Hash128, RigRecord> Rigs = new NativeHashMap<Hash128, RigRecord>(16, Allocator.Persistent);
-        public NativeHashMap<Hash128, int2> Skins = new NativeHashMap<Hash128, int2>(16, Allocator.Persistent);
+        public NativeHashMap<Hash128, int3> Skins = new NativeHashMap<Hash128, int3>(16, Allocator.Persistent);
         public NativeList<GpuBone> Bones = new NativeList<GpuBone>(Allocator.Persistent);
         public NativeList<BonePose> Samples = new NativeList<BonePose>(Allocator.Persistent);
         public NativeList<BoneTangent> Tangents = new NativeList<BoneTangent>(Allocator.Persistent);
@@ -183,12 +296,30 @@ namespace SA
                 Masks.Add(mask.Weights[b]);
         }
 
-        public void Add(BlobAssetReference<SkinBlob> reference)
+        public void Add(BlobAssetReference<SkinBlob> reference) => Add(reference, int.MaxValue);
+
+        public void Add(BlobAssetReference<SkinBlob> reference, int rigBoneCount)
         {
-            ref var skin = ref reference.Value;
-            if (Skins.ContainsKey(skin.Id))
+            if (!reference.IsCreated)
                 return;
-            Skins.Add(skin.Id, new int2(SkinTable.Length, Influences.Length));
+            ref var skin = ref reference.Value;
+            if (Skins.ContainsKey(skin.Id) || skin.Bones.Length == 0 || skin.Bones.Length != skin.Bindposes.Length)
+                return;
+            var maximumBone = -1;
+            for (var k = 0; k < skin.Bones.Length; k++)
+            {
+                if (skin.Bones[k] < 0 || skin.Bones[k] >= rigBoneCount)
+                    return;
+                maximumBone = math.max(maximumBone, skin.Bones[k]);
+            }
+            for (var v = 0; v < skin.Influences.Length; v++)
+            {
+                var packed = skin.Influences[v];
+                var indices = new uint4(packed.x & 65535u, packed.x >> 16, packed.y & 65535u, packed.y >> 16);
+                if (math.any(indices >= (uint)skin.Bones.Length))
+                    return;
+            }
+            Skins.Add(skin.Id, new int3(SkinTable.Length, Influences.Length, maximumBone));
             SkinTable.Add(new GpuSkin { SkinBoneBase = (uint)SkinBones.Length, SkinBoneCount = (uint)skin.Bones.Length, MeshFromRig = GpuFrame.Pack(skin.MeshFromRig) });
             for (var k = 0; k < skin.Bones.Length; k++)
                 SkinBones.Add(new GpuSkinBone { Bone = (uint)skin.Bones[k], Bindpose = GpuFrame.Pack(skin.Bindposes[k]) });
@@ -255,16 +386,42 @@ namespace SA
         public readonly GpuArray<float4x4> Poses = new GpuArray<float4x4>();
         public readonly GpuArray<GpuSkinJob> SkinJobs = new GpuArray<GpuSkinJob>();
         public readonly GpuArray<BonePose> Offsets = new GpuArray<BonePose>();
-        public readonly GpuArray<float4x4> SkinMatrices = new GpuArray<float4x4>();
+        public readonly GpuArray<float4x4> SkinMatrices;
+        readonly GpuSkinResources sharedSkin;
+        readonly GpuSkinResources.Range matrixRange;
+        readonly GpuSkinResources.Range influenceRange;
+        int uploadedInfluences;
+
+        public int MatrixOffset => sharedSkin != null ? matrixRange.Start - 1 : 0;
+        public int InfluenceOffset => influenceRange?.Start ?? 0;
         readonly CommandBuffer commands = new CommandBuffer { name = "SA" };
         readonly ComputeShader shader = Resources.Load<ComputeShader>("SA/Animation");
         readonly int evaluateKernel;
         readonly int skinKernel;
 
-        public GpuPipeline()
+        public GpuPipeline() : this(false) { }
+
+        public GpuPipeline(bool shareSkin)
         {
+            if (shareSkin)
+            {
+                matrixRange = new GpuSkinResources.Range();
+                influenceRange = new GpuSkinResources.Range();
+                sharedSkin = GpuSkinResources.Acquire(shader, matrixRange, influenceRange);
+            }
+            SkinMatrices = sharedSkin != null ? sharedSkin.Matrices : new GpuArray<float4x4>();
             evaluateKernel = shader.FindKernel("EvaluatePose");
             skinKernel = shader.FindKernel("Skin");
+        }
+
+        public void ReserveSkin(int matrixCount)
+        {
+            if (sharedSkin == null)
+                return;
+            var previous = influenceRange.Start;
+            sharedSkin.Reserve(matrixRange, matrixCount - 1, influenceRange, Registry.Influences.Length);
+            if (previous != influenceRange.Start)
+                uploadedInfluences = 0;
         }
 
         public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets)
@@ -276,7 +433,14 @@ namespace SA
             Poses.Reserve(gpuPoseCount + cpuPoses.Length);
             SkinJobs.Reserve(skinJobs.Length);
             Offsets.Reserve(offsets.Length);
-            SkinMatrices.Reserve(skinMatrixCount);
+            if (sharedSkin == null)
+                SkinMatrices.Reserve(skinMatrixCount);
+            else if (uploadedInfluences < Registry.Influences.Length)
+            {
+                commands.SetBufferData(sharedSkin.Influences.Buffer, Registry.Influences.AsArray(), uploadedInfluences,
+                    InfluenceOffset + uploadedInfluences, Registry.Influences.Length - uploadedInfluences);
+                uploadedInfluences = Registry.Influences.Length;
+            }
             Instances.Write(commands, instances, 0, instances.Length);
             Motions.Write(commands, motions, 0, motions.Length);
             Poses.Write(commands, cpuPoses, gpuPoseCount, cpuPoses.Length);
@@ -307,8 +471,11 @@ namespace SA
                 commands.DispatchCompute(shader, skinKernel, (skinJobs.Length + 63) / 64, 1, 1);
             }
             commands.EndSample("SA.GPU");
-            commands.SetGlobalBuffer(GlobalSkinMatricesId, SkinMatrices.Buffer);
-            commands.SetGlobalBuffer(GlobalInfluencesId, Registry.InfluenceBuffer.Buffer);
+            if (sharedSkin == null)
+            {
+                commands.SetGlobalBuffer(GlobalSkinMatricesId, SkinMatrices.Buffer);
+                commands.SetGlobalBuffer(GlobalInfluencesId, Registry.InfluenceBuffer.Buffer);
+            }
             Graphics.ExecuteCommandBuffer(commands);
         }
 
@@ -322,7 +489,10 @@ namespace SA
             Poses.Dispose();
             SkinJobs.Dispose();
             Offsets.Dispose();
-            SkinMatrices.Dispose();
+            if (sharedSkin == null)
+                SkinMatrices.Dispose();
+            else
+                sharedSkin.Release(matrixRange, influenceRange);
             commands.Release();
         }
     }

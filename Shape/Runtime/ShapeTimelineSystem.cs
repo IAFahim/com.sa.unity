@@ -178,7 +178,8 @@ namespace SA.Shape.Unity
                 return;
             }
             var clock = EntityManager.GetComponentData<SharedClock>(entity);
-            var advance = clock.Paused == 0 ? deltaTime : 0f;
+            var seek = clock.Seek != 0;
+            var advance = clock.Paused == 0 && !seek ? deltaTime : 0f;
             if (advance < 0f)
                 advance = 0f;
             if (advance > 0f)
@@ -186,7 +187,6 @@ namespace SA.Shape.Unity
                 clock.Seconds += advance;
                 clock.Tick++;
             }
-            var seek = clock.Seek != 0;
             clock.Seek = 0;
             var tableReference = EntityManager.GetComponentData<SharedRetarget>(entity).Value;
             if (!tableReference.IsCreated)
@@ -308,8 +308,28 @@ namespace SA.Shape.Unity
                     return;
                 }
             }
-            if (!state.HasGeometry || changed)
+            var clips = EntityManager.GetBuffer<SharedClipAsset>(entity);
+            var contributions = EntityManager.GetBuffer<SharedContribution>(entity);
+            var bones = EntityManager.GetBuffer<BoneEntity>(entity);
+            if (bones.Length < boneCount)
             {
+                WarnOnce("boneentities" + entity.Index, "SA: shape rig has " + bones.Length + " bone entities for " + boneCount + " bones.");
+                EntityManager.SetComponentData(entity, clock);
+                return;
+            }
+            for (var i = 0; i < contributions.Length; i++)
+            {
+                var element = contributions[i];
+                if (element.Weight > 0f && ((uint)element.Clip >= (uint)clips.Length || !clips[element.Clip].Value.IsCreated))
+                {
+                    WarnOnce("missingclip" + entity.Index, "SA: shape timeline clip is unavailable. Kept the last pose.");
+                    return;
+                }
+            }
+            var publishGeometry = !state.HasGeometry || changed;
+            if (publishGeometry)
+            {
+                state.HasGeometry = false;
                 var profile = new ShapeProfile(definitionData.Definition, definitionData.Target,
                     definitionData.SupportA, definitionData.SupportB, definitionData.Grounding,
                     definitionData.MinimumLength, definitionData.MaximumLength,
@@ -324,6 +344,126 @@ namespace SA.Shape.Unity
                     EntityManager.SetComponentData(entity, clock);
                     return;
                 }
+            }
+            Span<ClipContribution> ordered = stackalloc ClipContribution[SharedFamilyControl.MaxContributions];
+            Span<int> clipFor = stackalloc int[SharedFamilyControl.MaxContributions];
+            Span<int> sourceFor = stackalloc int[SharedFamilyControl.MaxContributions];
+            Span<double> samples = stackalloc double[SharedFamilyControl.MaxContributions];
+            var active = 0;
+            for (var i = 0; i < contributions.Length && active < SharedFamilyControl.MaxContributions; i++)
+            {
+                var element = contributions[i];
+                if (element.Weight <= 0f || element.Clip < 0 || element.Clip >= clips.Length)
+                    continue;
+                ref var blob = ref clips[element.Clip].Value.Value;
+                if (blob.Bytes.Length == 0 || blob.BoneCount != CanonicalBones)
+                {
+                    WarnOnce("invalidclip" + entity.Index, "SA: active shared clip has invalid data. Kept the last pose.");
+                    return;
+                }
+                if (!cache.TryGetValue(blob.Artifact, out var shared))
+                {
+                    var load = SharedClipReader.Load(
+                        new ReadOnlySpan<byte>(blob.Bytes.GetUnsafePtr(), blob.Bytes.Length),
+                        blob.Family, familyReference.AsSpan(), out shared);
+                    if (load != AnimationError.None || shared == null)
+                    {
+                        WarnOnce("clip" + blob.Artifact.GetHashCode(), "SA: shape clip failed to load (" + load + ").");
+                        return;
+                    }
+                    cache.Add(blob.Artifact, shared);
+                }
+                if (!pinned.Contains(shared))
+                    pinned.Add(shared);
+                var sample = seek ? clock.Seconds + element.Offset : element.Sample + advance * element.Speed;
+                sample = WrapSample(sample, blob.Duration, blob.Loop != 0);
+                sourceFor[active] = i;
+                samples[active] = sample;
+                ordered[active] = new ClipContribution(new ClipHandle((uint)element.Clip, 1), sample, element.Weight, element.Layer, element.Mask);
+                clipFor[active] = element.Clip;
+                active++;
+            }
+            SortByLayer(ordered.Slice(0, active), clipFor.Slice(0, active));
+            Span<LayerInput> layers = stackalloc LayerInput[SharedFamilyControl.MaxContributions];
+            var layerCount = BuildLayers(ordered.Slice(0, active), layers);
+            var family = active > 0 ? clips[clipFor[0]].Value.Value.Family : state.Binding.Family;
+            for (var i = 1; i < active; i++)
+            {
+                if (clips[clipFor[i]].Value.Value.Family != family)
+                {
+                    WarnOnce("family" + entity.Index, "SA: shape rig mixes clip families in one tick.");
+                    EntityManager.SetComponentData(entity, clock);
+                    return;
+                }
+            }
+            for (var i = 0; i < active; i++)
+            {
+                var shared = cache[clips[clipFor[i]].Value.Value.Artifact];
+                var slice = decoded.GetSubArray(i * CanonicalBones, CanonicalBones).AsSpan();
+                var error = shared.Sample(ordered[i].SampleSeconds, familyReference.AsSpan(), slice);
+                if (error != AnimationError.None)
+                {
+                    WarnOnce("sample" + entity.Index, "SA: shape clip sample failed (" + error + ").");
+                    EntityManager.SetComponentData(entity, clock);
+                    return;
+                }
+            }
+            var blend = CanonicalBlend.Evaluate(
+                ordered.Slice(0, active), layers.Slice(0, layerCount), decoded.GetSubArray(0, active * CanonicalBones).AsSpan(),
+                emptyPose.AsSpan(), emptyMask.AsSpan(),
+                familyReference.AsSpan(), blended.AsSpan());
+            if (blend != AnimationError.None)
+            {
+                WarnOnce("blend" + entity.Index, "SA: shape blend failed (" + blend + ").");
+                EntityManager.SetComponentData(entity, clock);
+                return;
+            }
+            var destination = retargeted.GetSubArray(0, boneCount).AsSpan();
+            AnimationError remap;
+            if (family == state.Binding.Target && boneCount == CanonicalBones)
+                remap = RetargetTable.ApplyReferenceGeometry(family, state.Binding, state.Geometry.Retarget,
+                    canonicalParents.AsSpan(), blended.AsSpan(), state.Rows, state.Offsets,
+                    canonicalModel.AsSpan(), targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
+            else
+                remap = RetargetTable.ApplyGeometry(family, state.Binding, state.Geometry.Retarget,
+                    canonicalParents.AsSpan(), blended.AsSpan(), state.Rows, state.Offsets,
+                    canonicalModel.AsSpan(), targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
+            if (remap != AnimationError.None)
+            {
+                WarnOnce("remap" + entity.Index, "SA: shape retarget failed (" + remap + ").");
+                EntityManager.SetComponentData(entity, clock);
+                return;
+            }
+            var membershipChanged = !SameMembers(ordered.Slice(0, active), state, active);
+            if (membershipChanged)
+                clock.Continuity++;
+            var pausedChange = advance == 0f && (publishGeometry || membershipChanged);
+            if (advance == 0f && !seek && !pausedChange && state.Frame.Motion.Initialized != 0)
+            {
+                EntityManager.SetComponentData(entity, clock);
+                return;
+            }
+            if (seek || pausedChange)
+                clock.Tick++;
+            var frame = new AnimationFrame(clock.Tick, 0, clock.Continuity, clock.Seconds, advance, clock.Transition,
+                seek || pausedChange ? FrameMode.Seek : FrameMode.Advance, 0.1f);
+            var workspacePose = new ShapePoseWorkspace(state.Destination, state.NeutralCommitted, state.NeutralScratch,
+                state.Displayed, state.DisplayScratch, state.PoseModels);
+            var smooth = ShapeTimelinePose.Evaluate(frame, ordered.Slice(0, active), layers.Slice(0, layerCount), true, destination,
+                zeroVelocity.GetSubArray(0, boneCount).AsSpan(), state.Geometry, state.Binding, state.Rows, state.Offsets, state.MotionScales,
+                ref state.Frame, state.Bones, state.BoneScratch,
+                state.PreviousContributions, state.PreviousLayers, workspacePose, out var action);
+            LastActive = active;
+            LastAction = action.ToString();
+            LastSmooth = smooth.ToString();
+            if (smooth != AnimationError.None)
+            {
+                WarnOnce("smooth" + entity.Index, "SA: shape timeline smoothing failed (" + smooth + ").");
+                EntityManager.SetComponentData(entity, clock);
+                return;
+            }
+            if (publishGeometry)
+            {
                 state.HasGeometry = true;
                 state.BuiltDefinition = definitionData.Definition;
                 state.BuiltTarget = definitionData.Target;
@@ -377,122 +517,11 @@ namespace SA.Shape.Unity
                     });
                 }
             }
-            var clips = EntityManager.GetBuffer<SharedClipAsset>(entity);
-            var contributions = EntityManager.GetBuffer<SharedContribution>(entity);
-            var bones = EntityManager.GetBuffer<BoneEntity>(entity);
-            if (bones.Length < boneCount)
-            {
-                WarnOnce("boneentities" + entity.Index, "SA: shape rig has " + bones.Length + " bone entities for " + boneCount + " bones.");
-                EntityManager.SetComponentData(entity, clock);
-                return;
-            }
-            Span<ClipContribution> ordered = stackalloc ClipContribution[SharedFamilyControl.MaxContributions];
-            Span<int> clipFor = stackalloc int[SharedFamilyControl.MaxContributions];
-            var active = 0;
-            for (var i = 0; i < contributions.Length && active < SharedFamilyControl.MaxContributions; i++)
-            {
-                var element = contributions[i];
-                if (element.Weight <= 0f || element.Clip < 0 || element.Clip >= clips.Length)
-                    continue;
-                ref var blob = ref clips[element.Clip].Value.Value;
-                if (blob.Bytes.Length == 0 || blob.BoneCount != CanonicalBones)
-                    continue;
-                if (!cache.TryGetValue(blob.Artifact, out var shared))
-                {
-                    var load = SharedClipReader.Load(
-                        new ReadOnlySpan<byte>(blob.Bytes.GetUnsafePtr(), blob.Bytes.Length),
-                        blob.Family, familyReference.AsSpan(), out shared);
-                    if (load != AnimationError.None || shared == null)
-                    {
-                        WarnOnce("clip" + blob.Artifact.GetHashCode(), "SA: shape clip failed to load (" + load + ").");
-                        continue;
-                    }
-                    cache.Add(blob.Artifact, shared);
-                }
-                if (!pinned.Contains(shared))
-                    pinned.Add(shared);
-                var sample = seek ? clock.Seconds + element.Offset : element.Sample + advance * element.Speed;
-                sample = WrapSample(sample, blob.Duration, blob.Loop != 0);
-                element.Sample = sample;
-                contributions[i] = element;
-                ordered[active] = new ClipContribution(new ClipHandle((uint)element.Clip, 1), sample, element.Weight, element.Layer, element.Mask);
-                clipFor[active] = element.Clip;
-                active++;
-            }
-            if (active == 0)
-            {
-                EntityManager.SetComponentData(entity, clock);
-                return;
-            }
-            SortByLayer(ordered.Slice(0, active), clipFor.Slice(0, active));
-            Span<LayerInput> layers = stackalloc LayerInput[SharedFamilyControl.MaxContributions];
-            var layerCount = BuildLayers(ordered.Slice(0, active), layers);
-            var family = clips[clipFor[0]].Value.Value.Family;
-            for (var i = 1; i < active; i++)
-            {
-                if (clips[clipFor[i]].Value.Value.Family != family)
-                {
-                    WarnOnce("family" + entity.Index, "SA: shape rig mixes clip families in one tick.");
-                    EntityManager.SetComponentData(entity, clock);
-                    return;
-                }
-            }
             for (var i = 0; i < active; i++)
             {
-                var shared = cache[clips[clipFor[i]].Value.Value.Artifact];
-                var slice = decoded.GetSubArray(i * CanonicalBones, CanonicalBones).AsSpan();
-                var error = shared.Sample(ordered[i].SampleSeconds, familyReference.AsSpan(), slice);
-                if (error != AnimationError.None)
-                {
-                    WarnOnce("sample" + entity.Index, "SA: shape clip sample failed (" + error + ").");
-                    EntityManager.SetComponentData(entity, clock);
-                    return;
-                }
-            }
-            var blend = CanonicalBlend.Evaluate(
-                ordered.Slice(0, active), layers.Slice(0, layerCount), decoded.GetSubArray(0, active * CanonicalBones).AsSpan(),
-                emptyPose.AsSpan(), emptyMask.AsSpan(),
-                familyReference.AsSpan(), blended.AsSpan());
-            if (blend != AnimationError.None)
-            {
-                WarnOnce("blend" + entity.Index, "SA: shape blend failed (" + blend + ").");
-                EntityManager.SetComponentData(entity, clock);
-                return;
-            }
-            var destination = retargeted.GetSubArray(0, boneCount).AsSpan();
-            AnimationError remap;
-            if (family == state.Binding.Target && boneCount == CanonicalBones)
-                remap = RetargetTable.ApplyReferenceGeometry(family, state.Binding, state.Geometry.Retarget,
-                    canonicalParents.AsSpan(), blended.AsSpan(), state.Rows, state.Offsets,
-                    canonicalModel.AsSpan(), targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
-            else
-                remap = RetargetTable.ApplyGeometry(family, state.Binding, state.Geometry.Retarget,
-                    canonicalParents.AsSpan(), blended.AsSpan(), state.Rows, state.Offsets,
-                    canonicalModel.AsSpan(), targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
-            if (remap != AnimationError.None)
-            {
-                WarnOnce("remap" + entity.Index, "SA: shape retarget failed (" + remap + ").");
-                EntityManager.SetComponentData(entity, clock);
-                return;
-            }
-            if (!SameMembers(ordered.Slice(0, active), state, active))
-                clock.Continuity++;
-            var frame = new AnimationFrame(clock.Tick, 0, clock.Continuity, clock.Seconds, advance, clock.Transition,
-                seek ? FrameMode.Seek : FrameMode.Advance, 0.1f);
-            var workspacePose = new ShapePoseWorkspace(state.Destination, state.NeutralCommitted, state.NeutralScratch,
-                state.Displayed, state.DisplayScratch, state.PoseModels);
-            var smooth = ShapeTimelinePose.Evaluate(frame, ordered.Slice(0, active), layers.Slice(0, layerCount), true, destination,
-                zeroVelocity.GetSubArray(0, boneCount).AsSpan(), state.Geometry, state.Binding, state.Rows, state.Offsets, state.MotionScales,
-                ref state.Frame, state.Bones, state.BoneScratch,
-                state.PreviousContributions, state.PreviousLayers, workspacePose, out var action);
-            LastActive = active;
-            LastAction = action.ToString();
-            LastSmooth = smooth.ToString();
-            if (smooth != AnimationError.None)
-            {
-                WarnOnce("smooth" + entity.Index, "SA: shape timeline smoothing failed (" + smooth + ").");
-                EntityManager.SetComponentData(entity, clock);
-                return;
+                var element = contributions[sourceFor[i]];
+                element.Sample = samples[i];
+                contributions[sourceFor[i]] = element;
             }
             for (var b = 0; b < boneCount; b++)
             {

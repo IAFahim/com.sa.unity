@@ -29,5 +29,7 @@ namespace SA
     internal struct PoseSlot : IComponentData
     {
         public int Base;
+        public int BoneCount;
+        public ulong Generation;
     }
 }

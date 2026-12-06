@@ -77,6 +77,9 @@ namespace SA.Shape.Unity
                 return;
             if (!EntityManager.HasBuffer<BoneEntity>(skin.Rig) || !EntityManager.HasBuffer<ShapeSkinDeformation>(skin.Rig))
                 return;
+            var binding = EntityManager.GetComponentData<SkinBinding>(skinEntity);
+            if (binding.MatrixBase == 0)
+                return;
             ref var blob = ref skin.Value.Value;
             var boneCount = blob.Bones.Length;
             if (boneCount <= 0 || boneCount > MaxBones)
@@ -118,7 +121,6 @@ namespace SA.Shape.Unity
                 var joint = palette[b];
                 upload[b] = new float4x4(new float4(Conversions.ToUnity(joint.C0), 0f), new float4(Conversions.ToUnity(joint.C1), 0f), new float4(Conversions.ToUnity(joint.C2), 0f), new float4(Conversions.ToUnity(joint.C3), 1f));
             }
-            var binding = EntityManager.GetComponentData<SkinBinding>(skinEntity);
             matrices.SetData(upload, 0, (int)binding.MatrixBase, boneCount);
         }
 

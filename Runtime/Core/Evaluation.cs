@@ -6,7 +6,7 @@ namespace SA
     public static class Evaluation
     {
         public static bool Contributes(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, in ClipState state) =>
-            state.Clip.Index < clips.Length && state.Mask.Index < masks.Length && state.Weight * state.Fade > 0f &&
+            state.Clip.Index < clips.Length && !state.Mask.IsNone && state.Mask.Index < masks.Length && state.Weight * state.Fade > 0f &&
             clips[state.Clip.Index].Value.IsCreated && masks[state.Mask.Index].Value.IsCreated &&
             clips[state.Clip.Index].Value.Value.RigId == rig.Id && masks[state.Mask.Index].Value.Value.RigId == rig.Id;
 
@@ -41,21 +41,71 @@ namespace SA
             return layer != int.MaxValue;
         }
 
+        internal static int OrderOverrides(ReadOnlySpan<ClipState> states, Span<int> order)
+        {
+            var count = 0;
+            for (var i = 0; i < states.Length; i++)
+            {
+                var state = states[i];
+                if (state.Mode != ClipMode.Override)
+                    continue;
+                var at = count;
+                while (at > 0 && Before(state, states[order[at - 1]]))
+                {
+                    order[at] = order[at - 1];
+                    at--;
+                }
+                order[at] = i;
+                count++;
+            }
+            return count;
+        }
+
+        static bool Before(in ClipState a, in ClipState b)
+        {
+            if (a.Clip.Index != b.Clip.Index)
+                return a.Clip.Index < b.Clip.Index;
+            if (a.Mask.Index != b.Mask.Index)
+                return a.Mask.Index < b.Mask.Index;
+            if (a.Mirror != b.Mirror)
+                return !a.Mirror;
+            if (a.Wrap != b.Wrap)
+                return a.Wrap < b.Wrap;
+            var aPhase = math.asuint(a.Phase);
+            var bPhase = math.asuint(b.Phase);
+            if (aPhase != bPhase)
+                return aPhase < bPhase;
+            return math.asuint(a.Weight * a.Fade) < math.asuint(b.Weight * b.Fade);
+        }
+
         public static BonePose Bone(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone)
+        {
+            Span<int> order = stackalloc int[states.Length];
+            var count = OrderOverrides(states, order);
+            return Bone(ref rig, clips, masks, states, order.Slice(0, count), bone);
+        }
+
+        internal static BonePose Bone(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states,
+            ReadOnlySpan<int> order, int bone)
         {
             var pose = rig.Bones[bone].Rest;
             var layer = -1;
             while (NextLayer(states, layer, out layer))
             {
                 var sum = default(PoseSum);
-                for (var i = 0; i < states.Length; i++)
+                var anchor = float4.zero;
+                for (var i = 0; i < order.Length; i++)
                 {
-                    var state = states[i];
-                    if (state.Layer != layer || state.Mode != ClipMode.Override)
+                    var state = states[order[i]];
+                    if (state.Layer != layer)
                         continue;
                     var weight = Weight(ref rig, clips, masks, state, bone);
-                    if (weight > 0f)
-                        sum = PoseAlgebra.Add(sum, Sample(ref rig, clips, state, bone), weight);
+                    if (weight <= 0f)
+                        continue;
+                    var sample = Sample(ref rig, clips, state, bone);
+                    if (sum.Weight == 0f)
+                        anchor = sample.Rotation.value;
+                    sum = PoseAlgebra.Add(sum, sample, weight, anchor);
                 }
                 if (sum.Weight > 0f)
                     pose = PoseAlgebra.Lerp(pose, PoseAlgebra.Mean(sum), math.min(1f, sum.Weight));

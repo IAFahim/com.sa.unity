@@ -56,9 +56,11 @@ namespace SA
             Scale = math.all(pose.Scale > 0f) ? pose.Scale * offset.Scale : pose.Scale
         };
 
-        public static PoseSum Add(in PoseSum sum, in BonePose pose, float weight)
+        public static PoseSum Add(in PoseSum sum, in BonePose pose, float weight) =>
+            Add(sum, pose, weight, sum.Weight > 0f ? sum.Rotation : pose.Rotation.value);
+
+        internal static PoseSum Add(in PoseSum sum, in BonePose pose, float weight, float4 anchor)
         {
-            var anchor = sum.Weight > 0f ? sum.Rotation : pose.Rotation.value;
             var rotation = math.dot(pose.Rotation.value, anchor) < 0f ? -pose.Rotation.value : pose.Rotation.value;
             return new PoseSum
             {

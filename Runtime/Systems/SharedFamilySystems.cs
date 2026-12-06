@@ -29,6 +29,8 @@ namespace SA
 
         public static void Seek(ref SharedClock clock, double seconds)
         {
+            if (double.IsNaN(seconds) || double.IsInfinity(seconds))
+                return;
             clock.Seconds = seconds;
             clock.Seek = 1;
         }
@@ -176,7 +178,8 @@ namespace SA
                 return;
             }
             var clock = EntityManager.GetComponentData<SharedClock>(entity);
-            var advance = clock.Paused == 0 ? deltaTime : 0f;
+            var seek = clock.Seek != 0;
+            var advance = clock.Paused == 0 && !seek ? deltaTime : 0f;
             if (advance < 0f)
                 advance = 0f;
             if (advance > 0f)
@@ -184,7 +187,6 @@ namespace SA
                 clock.Seconds += advance;
                 clock.Tick++;
             }
-            var seek = clock.Seek != 0;
             clock.Seek = 0;
             var tableReference = EntityManager.GetComponentData<SharedRetarget>(entity).Value;
             if (!tableReference.IsCreated)
@@ -228,8 +230,19 @@ namespace SA
                 WarnOnce("boneentities" + entity.Index, "SA: timeline rig has " + bones.Length + " bone entities for " + boneCount + " bones.");
                 return;
             }
+            for (var i = 0; i < contributions.Length; i++)
+            {
+                var element = contributions[i];
+                if (element.Weight > 0f && ((uint)element.Clip >= (uint)clips.Length || !clips[element.Clip].Value.IsCreated))
+                {
+                    WarnOnce("missingclip" + entity.Index, "SA: timeline clip is unavailable. Kept the last pose.");
+                    return;
+                }
+            }
             Span<ClipContribution> ordered = stackalloc ClipContribution[SharedFamilyControl.MaxContributions];
             Span<int> clipFor = stackalloc int[SharedFamilyControl.MaxContributions];
+            Span<int> sourceFor = stackalloc int[SharedFamilyControl.MaxContributions];
+            Span<double> samples = stackalloc double[SharedFamilyControl.MaxContributions];
             var active = 0;
             for (var i = 0; i < contributions.Length && active < SharedFamilyControl.MaxContributions; i++)
             {
@@ -238,7 +251,10 @@ namespace SA
                     continue;
                 ref var blob = ref clips[element.Clip].Value.Value;
                 if (blob.Bytes.Length == 0 || blob.BoneCount != CanonicalBones)
-                    continue;
+                {
+                    WarnOnce("invalidclip" + entity.Index, "SA: active shared clip has invalid data. Kept the last pose.");
+                    return;
+                }
                 if (!cache.TryGetValue(blob.Artifact, out var shared))
                 {
                     var load = SharedClipReader.Load(
@@ -247,7 +263,7 @@ namespace SA
                     if (load != AnimationError.None || shared == null)
                     {
                         WarnOnce("clip" + blob.Artifact.GetHashCode(), "SA: timeline clip failed to load (" + load + ").");
-                        continue;
+                        return;
                     }
                     cache.Add(blob.Artifact, shared);
                 }
@@ -255,8 +271,8 @@ namespace SA
                     pinned.Add(shared);
                 var sample = seek ? clock.Seconds + element.Offset : element.Sample + advance * element.Speed;
                 sample = WrapSample(sample, blob.Duration, blob.Loop != 0);
-                element.Sample = sample;
-                contributions[i] = element;
+                sourceFor[active] = i;
+                samples[active] = sample;
                 ordered[active] = new ClipContribution(new ClipHandle((uint)element.Clip, 1), sample, element.Weight, element.Layer, element.Mask);
                 clipFor[active] = element.Clip;
                 active++;
@@ -326,10 +342,19 @@ namespace SA
                     return;
                 }
             }
-            if (!SameMembers(ordered.Slice(0, active), state, active))
+            var membershipChanged = !SameMembers(ordered.Slice(0, active), state, active);
+            if (membershipChanged)
                 clock.Continuity++;
+            var pausedChange = advance == 0f && membershipChanged;
+            if (advance == 0f && !seek && !pausedChange && state.Frame.Initialized != 0)
+            {
+                EntityManager.SetComponentData(entity, clock);
+                return;
+            }
+            if (seek || pausedChange)
+                clock.Tick++;
             var frame = new AnimationFrame(clock.Tick, 0, clock.Continuity, clock.Seconds, advance, clock.Transition,
-                seek ? FrameMode.Seek : FrameMode.Advance, 0.1f);
+                seek || pausedChange ? FrameMode.Seek : FrameMode.Advance, 0.1f);
             var smooth = TimelinePose.Evaluate(frame, ordered.Slice(0, active), layers.Slice(0, layerCount), true, destination,
                 zeroVelocity.GetSubArray(0, boneCount).AsSpan(), ref state.Frame, state.Bones, state.BoneScratch,
                 state.PreviousContributions, state.PreviousLayers, state.Committed, state.PoseScratch, out var action);
@@ -341,6 +366,12 @@ namespace SA
                 WarnOnce("smooth" + entity.Index, "SA: timeline smoothing failed (" + smooth + ").");
                 EntityManager.SetComponentData(entity, clock);
                 return;
+            }
+            for (var i = 0; i < active; i++)
+            {
+                var element = contributions[sourceFor[i]];
+                element.Sample = samples[i];
+                contributions[sourceFor[i]] = element;
             }
             for (var b = 0; b < boneCount; b++)
             {
@@ -490,6 +521,9 @@ namespace SA
                 return true;
             if (!EntityManager.HasBuffer<BoneEntity>(skin.Rig))
                 return true;
+            var binding = EntityManager.GetComponentData<SkinBinding>(skinEntity);
+            if (binding.MatrixBase == 0)
+                return true;
             ref var blob = ref skin.Value.Value;
             var boneCount = blob.Bones.Length;
             if (boneCount <= 0 || boneCount > MaxBones)
@@ -529,7 +563,6 @@ namespace SA
                 var joint = palette[b];
                 upload[b] = new float4x4(new float4(Conversions.ToUnity(joint.C0), 0f), new float4(Conversions.ToUnity(joint.C1), 0f), new float4(Conversions.ToUnity(joint.C2), 0f), new float4(Conversions.ToUnity(joint.C3), 1f));
             }
-            var binding = EntityManager.GetComponentData<SkinBinding>(skinEntity);
             matrices.SetData(upload, 0, (int)binding.MatrixBase, boneCount);
             return true;
         }

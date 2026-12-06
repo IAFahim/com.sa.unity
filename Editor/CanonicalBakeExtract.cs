@@ -16,11 +16,11 @@ namespace SA.Editor
         const float MaxRate = 60f;
         const float UnitScaleTolerance = 1e-5f;
 
-        const string Ual1Path = "Assets/UAL/UAL1_Standard.fbx";
-        const string Ual2Path = "Assets/UAL/UAL2_Standard.fbx";
+        internal const string Ual1Path = "Packages/com.humanoid.clips/Models/UAL1_Standard.fbx";
+        internal const string Ual2Path = "Packages/com.humanoid.clips/Models/UAL2_Standard.fbx";
         static readonly string[] KyleAnimNames = { "Idle.anim", "Kyle_Walk.anim", "Kyle_Run.anim", "Kyle_Sprint.anim" };
 
-        static string FindSampleAssetPath(string fileName)
+        internal static string FindSampleAssetPath(string fileName)
         {
             foreach (var guid in AssetDatabase.FindAssets(System.IO.Path.GetFileNameWithoutExtension(fileName)))
             {
@@ -48,15 +48,31 @@ namespace SA.Editor
         }
 
         [MenuItem("Tools/SA/Animation Library/Extract Canonical Samples")]
-        static void Extract()
+        static void Extract() => Extract(CollectEntries());
+
+        internal static int Extract(IReadOnlyList<(GameObject Model, List<AnimationClip> Clips)> sources)
+        {
+            var entries = new List<SliceEntry>();
+            foreach (var source in sources)
+            {
+                var path = AssetDatabase.GetAssetPath(source.Model);
+                if (string.IsNullOrEmpty(path))
+                    continue;
+                foreach (var clip in source.Clips)
+                    if (clip != null)
+                        entries.Add(new SliceEntry { RigPath = path, RigName = source.Model.name, Clip = clip });
+            }
+            return Extract(entries);
+        }
+
+        static int Extract(List<SliceEntry> entries)
         {
             var scene = EditorSceneManager.GetActiveScene();
             var wasDirty = scene.isDirty;
-            var entries = CollectEntries();
             if (entries.Count == 0)
             {
                 Debug.LogWarning("SA: Extract Canonical Samples: no animations found. Select a model or animation asset, or clear the selection to extract the default slice, then run " + NextControl + " again.");
-                return;
+                return 0;
             }
             var rigs = GroupByRig(entries);
             var root = ProjectRoot();
@@ -117,6 +133,7 @@ namespace SA.Editor
             if (EditorSceneManager.GetActiveScene().isDirty && !wasDirty)
                 Debug.LogWarning("SA: Extract Canonical Samples: the open scene was marked dirty. Save or revert the scene, then run " + NextControl + " again.");
             Debug.Log("SA: Extract Canonical Samples: wrote " + wrote + " of " + entries.Count + " clips to " + ManifestPath + ". Open the manifest to review the slice.");
+            return wrote;
         }
 
         static List<SliceEntry> CollectEntries()
@@ -174,10 +191,7 @@ namespace SA.Editor
             AddTakes(entries, Ual2Path, new[] { "Idle_Rail_Loop", "Walk_Carry_Loop", "Zombie_Walk_Fwd_Loop", "NinjaJump_Start" });
             var kyleModel = FindSampleAssetPath("Robot Kyle.fbx");
             if (string.IsNullOrEmpty(kyleModel))
-            {
-                Debug.LogWarning("SA: Robot Kyle.fbx was not found by name. Fix: restore the Robot Kyle sample model, then run " + NextControl + " again.");
                 return entries;
-            }
             var anims = new List<string>();
             foreach (var anim in KyleAnimNames)
             {
@@ -266,7 +280,7 @@ namespace SA.Editor
             return rigs;
         }
 
-        static Avatar FindAvatar(string rigPath)
+        internal static Avatar FindAvatar(string rigPath)
         {
             foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(rigPath))
             {

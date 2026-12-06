@@ -14,7 +14,7 @@ namespace SA.Shape.Unity
     }
 
     [DisallowMultipleComponent]
-    [AddComponentMenu("")]
+    [AddComponentMenu("SA/Shape")]
     public class ShapeAuthoring : MonoBehaviour
     {
         public SharedFamilyAuthoring Family;

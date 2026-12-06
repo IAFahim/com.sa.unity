@@ -26,10 +26,10 @@ namespace SA
 
         public static MaskId Mask(ReadOnlySpan<MaskAsset> masks, uint nameHash)
         {
-            for (var i = 0; i < masks.Length; i++)
+            for (var i = 0; i < masks.Length && i < ushort.MaxValue; i++)
                 if (masks[i].Value.IsCreated && masks[i].Value.Value.NameHash == nameHash)
                     return new MaskId((ushort)i);
-            return MaskId.Full;
+            return MaskId.None;
         }
 
         public static MaskId Mask(ReadOnlySpan<MaskAsset> masks, in FixedString64Bytes name) => Mask(masks, Hash(name));
@@ -49,6 +49,6 @@ namespace SA
             index >= 0 && index < clips.Length && index < ushort.MaxValue ? new ClipId((ushort)index) : ClipId.None;
 
         public static MaskId MaskAt(ReadOnlySpan<MaskAsset> masks, int index) =>
-            index >= 0 && index < masks.Length && index <= ushort.MaxValue ? new MaskId((ushort)index) : MaskId.Full;
+            index >= 0 && index < masks.Length && index < ushort.MaxValue ? new MaskId((ushort)index) : MaskId.None;
     }
 }

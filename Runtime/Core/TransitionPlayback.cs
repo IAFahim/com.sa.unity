@@ -30,7 +30,7 @@ namespace SA
         {
             Span<ClipId> clips = stackalloc ClipId[1];
             clips[0] = clip;
-            var decision = Decide(ref intents, key, clips, seconds, options);
+            var decision = Decide(ref intents, key, clips, seconds, options, false);
             if (decision != RequestDecision.Misuse)
                 Playback.Play(ref states, clip, Started(decision, options));
             return decision;
@@ -38,7 +38,9 @@ namespace SA
 
         public static RequestDecision Blend(ref DynamicBuffer<ClipState> states, ref DynamicBuffer<TransitionIntent> intents, uint key, ReadOnlySpan<ClipId> clips, ReadOnlySpan<float> weights, float seconds, in PlayOptions options)
         {
-            var decision = Decide(ref intents, key, clips, seconds, options);
+            if (clips.Length != weights.Length)
+                return RequestDecision.Misuse;
+            var decision = Decide(ref intents, key, clips, seconds, options, true);
             if (decision != RequestDecision.Misuse)
                 Playback.Blend(ref states, clips, weights, 0f, Started(decision, options));
             return decision;
@@ -65,12 +67,15 @@ namespace SA
         static PlayOptions Started(RequestDecision decision, in PlayOptions options) =>
             options.WithRestart(PortableTransition.Restarts(decision, options.Restart));
 
-        static RequestDecision Decide(ref DynamicBuffer<TransitionIntent> intents, uint key, ReadOnlySpan<ClipId> clips, float seconds, in PlayOptions options)
+        static RequestDecision Decide(ref DynamicBuffer<TransitionIntent> intents, uint key, ReadOnlySpan<ClipId> clips, float seconds, in PlayOptions options, bool blend)
         {
+            if (options.Mask.IsNone)
+                return RequestDecision.Misuse;
             var index = Find(intents, options.Layer);
             var intent = index >= 0 ? intents[index] : new TransitionIntent { Layer = options.Layer };
             var request = new PortableIntent { Request = intent.Request };
-            var decision = PortableTransition.Request(ref request, key, Inertial.Membership(clips, options),
+            var membership = PortableTransition.CommandMembership(Inertial.Membership(clips, options), blend, (SA.Animation.Wrap)options.Wrap);
+            var decision = PortableTransition.Request(ref request, key, membership,
                 math.max(0f, Playback.Finite(seconds)), options.Restart);
             if (decision != RequestDecision.Start)
                 return decision;

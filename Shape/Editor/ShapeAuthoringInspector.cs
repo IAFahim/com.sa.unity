@@ -28,7 +28,7 @@ namespace SA.Shape.Unity.Editor
                 EditorGUILayout.HelpBox("Live-physical start: runtime shape requests are refused while live-physical. Clear LivePhysical to customize, then request one fixed-step rebuild.", MessageType.Info);
             if (authoring.Definition == null || authoring.Definition.Source == null)
             {
-                EditorGUILayout.HelpBox("No shape definition assigned. Assign a .sashape TextAsset, then rebake.", MessageType.Error);
+                EditorGUILayout.HelpBox("Create an SA Shape Definition, assign the .sashape file to its Source, then drop the definition here.", MessageType.Error);
                 return;
             }
             var family = authoring.Family != null ? authoring.Family : authoring.GetComponent<SharedFamilyAuthoring>();
@@ -79,7 +79,7 @@ namespace SA.Shape.Unity.Editor
                     StoreRequest(authoring, row, value);
             }
             if (asset != null && asset.MorphNames.Length > 0)
-                EditorGUILayout.HelpBox("Corrective morphs (" + asset.MorphNames.Length + "): " + string.Join(", ", asset.MorphNames) + ". Weights ride the channel values at bake and upload with the skin.", MessageType.Info);
+                EditorGUILayout.HelpBox("Corrective morphs (" + asset.MorphNames.Length + "): " + string.Join(", ", asset.MorphNames) + ". Corrective morphs are unavailable because SA skinning does not apply their vertex deltas.", MessageType.Warning);
         }
 
         static void StoreRequest(ShapeAuthoring authoring, ShapeInspectorRow row, float value)

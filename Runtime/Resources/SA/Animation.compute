@@ -1,5 +1,7 @@
 #pragma kernel EvaluatePose
 #pragma kernel Skin
+#pragma kernel CopySkinMatrices COPY_SKIN_MATRICES
+#pragma kernel CopySkinInfluences COPY_SKIN_INFLUENCES
 
 #include "Packages/com.sa.unity/Runtime/Shaders/Pose.hlsl"
 
@@ -84,6 +86,7 @@ BonePose EvaluateBone(GpuInstance instance, uint bone)
         layer = found;
         float3 position = 0;
         float4 rotation = 0;
+        float4 anchor = 0;
         float3 scale = 0;
         float total = 0;
         uint i;
@@ -94,7 +97,8 @@ BonePose EvaluateBone(GpuInstance instance, uint bone)
             if ((int)motion.Layer != layer || motion.Mode != 0u || weight <= 0)
                 continue;
             BonePose sample = SampleBone(motion, instance, bone);
-            float4 anchor = total > 0 ? rotation : sample.Rotation;
+            if (total == 0)
+                anchor = sample.Rotation;
             position += weight * sample.Position;
             rotation += weight * AlignRotation(sample.Rotation, anchor);
             scale += weight * sample.Scale;
@@ -161,3 +165,27 @@ void Skin(uint3 id : SV_DispatchThreadID)
         _SkinMatrices[job.OutputBase + k] = MulAffine(MulAffine(skin.MeshFromRig, _Poses[job.PoseBase + skinBone.Bone]), skinBone.Bindpose);
     }
 }
+
+#if defined(COPY_SKIN_MATRICES)
+StructuredBuffer<Affine> _Source;
+RWStructuredBuffer<Affine> _Destination;
+uint _CopyCount;
+
+[numthreads(64, 1, 1)]
+void CopySkinMatrices(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _CopyCount)
+        _Destination[id.x] = _Source[id.x];
+}
+#elif defined(COPY_SKIN_INFLUENCES)
+StructuredBuffer<uint4> _Source;
+RWStructuredBuffer<uint4> _Destination;
+uint _CopyCount;
+
+[numthreads(64, 1, 1)]
+void CopySkinInfluences(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _CopyCount)
+        _Destination[id.x] = _Source[id.x];
+}
+#endif

@@ -37,7 +37,18 @@ namespace SA.Editor
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var intervals = clip.length * (double)sampleRate;
             var tolerance = Math.Min(0.05, Math.Max(1e-2, intervals * 1e-5));
-            return math.max(2, (int)Math.Ceiling(intervals - tolerance) + 1);
+            var frames = Math.Ceiling(intervals - tolerance) + 1;
+            return frames >= 0 && frames <= int.MaxValue ? math.max(2, (int)frames) : 0;
+        }
+
+        internal static bool FitsClipBudget(AnimationClip clip, float sampleRate, int boneCount)
+        {
+            const long maxBytes = 256L * 1024 * 1024;
+            const long bytesPerSample = 384;
+            var rate = ResolveSampleRate(clip, sampleRate) * (sampleRate == 0f ? MaxRateFactor : 1);
+            var frames = FrameCount(clip, rate);
+            var samples = (long)frames * boneCount;
+            return frames > 0 && samples <= maxBytes / bytesPerSample;
         }
 
         public static BonePose Local(Transform t) => new BonePose { Position = t.localPosition, Rotation = t.localRotation, Scale = t.localScale };
@@ -50,7 +61,7 @@ namespace SA.Editor
             var required = new HashSet<Transform>();
             if (skins.Count == 0)
                 foreach (var bone in root.GetComponentsInChildren<Transform>(true))
-                    if (bone != root)
+                    if (bone != root && InRig(root, bone))
                         required.Add(bone);
             foreach (var skin in skins)
                 foreach (var bone in skin.Bones)
@@ -66,7 +77,7 @@ namespace SA.Editor
                         if (binding.type != typeof(Transform) || string.IsNullOrEmpty(binding.path))
                             continue;
                         var animated = root.Find(binding.path);
-                        if (animated != null && animated != root && animated.IsChildOf(root))
+                        if (animated != null && animated != root && InRig(root, animated))
                             required.Add(animated);
                     }
                 }
@@ -76,7 +87,7 @@ namespace SA.Editor
                         required.Add(bone);
                     else
                         errors.Add("ExtraBones contains a missing transform.");
-            var animator = root.GetComponentInChildren<Animator>(true);
+            var animator = RigAnimator(root);
             if (animator != null && animator.avatar != null && animator.avatar.isHuman)
                 foreach (var human in HumanBones(root, errors))
                     required.Add(human);
@@ -95,6 +106,11 @@ namespace SA.Editor
                     errors.Add($"bone '{bone.name}' is not below the rig root. Put RigAuthoring on a common parent of every bone.");
                     continue;
                 }
+                if (!InRig(root, bone))
+                {
+                    errors.Add($"bone '{bone.name}' belongs to a nested rig. Remove it from this rig's skin or extra bones.");
+                    continue;
+                }
                 for (var t = bone; t != root; t = t.parent)
                     closure.Add(t);
             }
@@ -108,11 +124,31 @@ namespace SA.Editor
             return ordered;
         }
 
+        internal static bool InRig(Transform root, Transform bone)
+        {
+            for (var t = bone; t != null; t = t.parent)
+            {
+                if (t == root)
+                    return true;
+                if (t.TryGetComponent<RigAuthoring>(out _))
+                    return false;
+            }
+            return false;
+        }
+
+        internal static Animator RigAnimator(Transform root)
+        {
+            foreach (var animator in root.GetComponentsInChildren<Animator>(true))
+                if (InRig(root, animator.transform))
+                    return animator;
+            return null;
+        }
+
         static void Collect(Transform parent, HashSet<Transform> keep, List<Transform> into)
         {
             var children = new List<Transform>();
             for (var i = 0; i < parent.childCount; i++)
-                if (keep.Contains(parent.GetChild(i)))
+                if (keep.Contains(parent.GetChild(i)) && !parent.GetChild(i).TryGetComponent<RigAuthoring>(out _))
                     children.Add(parent.GetChild(i));
             children.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
             foreach (var child in children)
@@ -124,7 +160,7 @@ namespace SA.Editor
 
         static IEnumerable<Transform> HumanBones(Transform root, List<string> errors)
         {
-            var animator = root.GetComponentInChildren<Animator>(true);
+            var animator = RigAnimator(root);
             if (animator == null || animator.avatar == null || !animator.avatar.isHuman)
             {
                 errors.Add("a humanoid clip needs an Animator with a humanoid Avatar on the rig root.");
@@ -171,9 +207,12 @@ namespace SA.Editor
 
         public static unsafe Hash128 ClipKey(Transform root, AnimationClip clip, float sampleRate, Hash128 rigId, bool inPlace = false, Transform motionBone = null, bool footIK = false)
         {
+            var adaptive = sampleRate == 0f;
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
             Feed(ref hasher, "SA.Clip.11");
+            if (adaptive)
+                Feed(ref hasher, "Adaptive");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -193,7 +232,7 @@ namespace SA.Editor
             hasher.Update(&hasReference, sizeof(bool));
             hasher.Update(&referenceTime, sizeof(float));
             FeedClip(ref hasher, settings.additiveReferencePoseClip);
-            var animator = root.GetComponentInChildren<Animator>(true);
+            var animator = RigAnimator(root);
             Feed(ref hasher, AssetKey(animator != null ? animator.avatar : null));
             if (clip.isHumanMotion || (settings.additiveReferencePoseClip != null && settings.additiveReferencePoseClip.isHumanMotion))
             {
@@ -344,6 +383,8 @@ namespace SA.Editor
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
         {
+            if (!FitsClipBudget(clip, sampleRate, skeleton.Count))
+                return default;
             var adaptive = !(sampleRate > 0f && float.IsFinite(sampleRate));
             var rate = ResolveSampleRate(clip, sampleRate);
             for (var factor = 1; ; factor *= 2)
@@ -397,7 +438,7 @@ namespace SA.Editor
                 var mapped = new Transform[boneCount];
                 for (var b = 0; b < boneCount; b++)
                     mapped[b] = copy.transform.Find(AnimationUtility.CalculateTransformPath(skeleton[b], root));
-                var animationRoot = copy.GetComponentInChildren<Animator>(true);
+                var animationRoot = RigAnimator(copy.transform);
                 var sampleTarget = animationRoot != null ? animationRoot.gameObject : copy;
                 var resting = new BonePose[boneCount];
                 for (var b = 0; b < boneCount; b++)
@@ -1059,6 +1100,100 @@ namespace SA.Editor
                     }
                 }
             }
+        }
+
+        internal static AABB SkinBounds(AABB bounds, Mesh mesh, ref SkinBlob skin, float[] translationLimits, float[] scaleLimits)
+        {
+            var radii = new float[skin.Bones.Length];
+            if (mesh.isReadable)
+            {
+                var vertices = mesh.vertices;
+                for (var v = 0; v < skin.Influences.Length && v < vertices.Length; v++)
+                {
+                    var packed = skin.Influences[v];
+                    var indices = new uint4(packed.x & 65535u, packed.x >> 16, packed.y & 65535u, packed.y >> 16);
+                    var weights = new uint4(packed.z & 65535u, packed.z >> 16, packed.w & 65535u, packed.w >> 16);
+                    for (var i = 0; i < 4; i++)
+                        if (weights[i] != 0u && indices[i] < (uint)radii.Length)
+                        {
+                            var bone = (int)indices[i];
+                            radii[bone] = math.max(radii[bone], Distance(skin.Bindposes[bone], vertices[v]));
+                        }
+                }
+            }
+            else
+            {
+                var box = mesh.bounds;
+                for (var b = 0; b < radii.Length; b++)
+                    for (var i = 0; i < 8; i++)
+                    {
+                        var signs = new float3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f);
+                        var corner = (float3)box.center + signs * (float3)box.extents;
+                        radii[b] = math.max(radii[b], Distance(skin.Bindposes[b], corner));
+                    }
+            }
+            var radius = 0f;
+            for (var b = 0; b < radii.Length; b++)
+            {
+                var bone = skin.Bones[b];
+                radius = math.max(radius, translationLimits[bone] + scaleLimits[bone] * radii[b]);
+            }
+            var frame = skin.MeshFromRig;
+            var extents = new float3(
+                math.length(new float3(frame.c0.x, frame.c1.x, frame.c2.x)),
+                math.length(new float3(frame.c0.y, frame.c1.y, frame.c2.y)),
+                math.length(new float3(frame.c0.z, frame.c1.z, frame.c2.z))) * radius;
+            var lo = math.min(bounds.Center - bounds.Extents, frame.c3 - extents);
+            var hi = math.max(bounds.Center + bounds.Extents, frame.c3 + extents);
+            return new AABB { Center = (lo + hi) * 0.5f, Extents = (hi - lo) * 0.5f };
+        }
+
+        static float Distance(in float3x4 frame, float3 point) =>
+            math.length(frame.c3 + frame.c0 * point.x + frame.c1 * point.y + frame.c2 * point.z);
+
+        internal static void BoneMotionLimits(ref RigBlob rig, List<BlobAssetReference<Clip>> clips, out float[] translation, out float[] scale)
+        {
+            var count = rig.Bones.Length;
+            translation = new float[count];
+            scale = new float[count];
+            for (var b = 0; b < count; b++)
+                IncludePose(rig.Bones[b].Rest, ref translation[b], ref scale[b]);
+            foreach (var clipReference in clips)
+            {
+                if (!clipReference.IsCreated)
+                    continue;
+                ref var clip = ref clipReference.Value;
+                for (var b = 0; b < count; b++)
+                {
+                    IncludePose(clip.Reference[b], ref translation[b], ref scale[b]);
+                    for (var i = b; i < clip.Samples.Length; i += count)
+                    {
+                        IncludePose(clip.Samples[i], ref translation[b], ref scale[b]);
+                        if (i < clip.Tangents.Length && i + count < clip.Samples.Length)
+                        {
+                            var tangent = clip.Tangents[i];
+                            translation[b] = math.max(translation[b], math.length(clip.Samples[i].Position + new float3(tangent.PositionOut) / 3f));
+                            translation[b] = math.max(translation[b], math.length(clip.Samples[i + count].Position - new float3(tangent.PositionIn) / 3f));
+                            scale[b] = math.max(scale[b], math.cmax(math.abs(clip.Samples[i].Scale + new float3(tangent.ScaleOut) / 3f)));
+                            scale[b] = math.max(scale[b], math.cmax(math.abs(clip.Samples[i + count].Scale - new float3(tangent.ScaleIn) / 3f)));
+                        }
+                    }
+                }
+            }
+            for (var b = 0; b < count; b++)
+            {
+                var parent = rig.Bones[b].Parent;
+                if (parent < 0)
+                    continue;
+                translation[b] = translation[parent] + scale[parent] * translation[b];
+                scale[b] *= scale[parent];
+            }
+        }
+
+        static void IncludePose(in BonePose pose, ref float translation, ref float scale)
+        {
+            translation = math.max(translation, math.length(pose.Position));
+            scale = math.max(scale, math.cmax(math.abs(pose.Scale)));
         }
 
         public static AABB ExpandedBounds(Bounds localBounds, float3x4 meshFromRig, float3 minDelta, float3 maxDelta)
