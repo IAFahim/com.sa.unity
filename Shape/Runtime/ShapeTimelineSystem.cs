@@ -198,7 +198,6 @@ namespace SA.Shape.Unity
             if (!definitionReference.IsCreated)
             {
                 WarnOnce("definition" + entity.Index, "SA: shape rig is missing its shape definition.");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             ref var definitionData = ref definitionReference.Value;
@@ -207,7 +206,6 @@ namespace SA.Shape.Unity
             if (channels.Length != channelCount)
             {
                 WarnOnce("channels" + entity.Index, "SA: shape rig has " + channels.Length + " channel states for " + channelCount + " definition channels.");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             if (!states.TryGetValue(entity, out var state) || state.BoneCount != boneCount || state.ChannelCount != channelCount)
@@ -260,7 +258,6 @@ namespace SA.Shape.Unity
                 if (tableError != AnimationError.None)
                 {
                     WarnOnce("tableload" + entity.Index, "SA: shape rig table failed to load (" + tableError + ").");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
                 state.TableRef = tableReference;
@@ -270,7 +267,6 @@ namespace SA.Shape.Unity
             if (state.Rows.Length != boneCount)
             {
                 WarnOnce("rows" + entity.Index, "SA: shape rig table has " + state.Rows.Length + " rows for " + boneCount + " bones.");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             var shapeState = EntityManager.GetComponentData<ShapeState>(entity);
@@ -287,7 +283,6 @@ namespace SA.Shape.Unity
             if (stepError != AnimationError.None)
             {
                 WarnOnce("step" + entity.Index, "SA: shape parameter step failed (" + stepError + ").");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             for (var i = 0; i < channelCount; i++)
@@ -304,7 +299,6 @@ namespace SA.Shape.Unity
                     physical.Diagnostic = ShapePhysicalSync.LivePhysicalRefusal;
                     EntityManager.SetComponentData(entity, physical);
                     WarnOnce("physicallock" + entity.Index, "SA: shape rig holds its physical snapshot while live-physical; customize kinematic, then rebuild.");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -314,7 +308,6 @@ namespace SA.Shape.Unity
             if (bones.Length < boneCount)
             {
                 WarnOnce("boneentities" + entity.Index, "SA: shape rig has " + bones.Length + " bone entities for " + boneCount + " bones.");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             for (var i = 0; i < contributions.Length; i++)
@@ -341,7 +334,6 @@ namespace SA.Shape.Unity
                 if (geometryError != AnimationError.None)
                 {
                     WarnOnce("geometry" + entity.Index, "SA: shape geometry failed (" + geometryError + "). Check that the definition targets this rig.");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -392,7 +384,6 @@ namespace SA.Shape.Unity
                 if (clips[clipFor[i]].Value.Value.Family != family)
                 {
                     WarnOnce("family" + entity.Index, "SA: shape rig mixes clip families in one tick.");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -404,7 +395,6 @@ namespace SA.Shape.Unity
                 if (error != AnimationError.None)
                 {
                     WarnOnce("sample" + entity.Index, "SA: shape clip sample failed (" + error + ").");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -415,7 +405,6 @@ namespace SA.Shape.Unity
             if (blend != AnimationError.None)
             {
                 WarnOnce("blend" + entity.Index, "SA: shape blend failed (" + blend + ").");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             var destination = retargeted.GetSubArray(0, boneCount).AsSpan();
@@ -431,7 +420,6 @@ namespace SA.Shape.Unity
             if (remap != AnimationError.None)
             {
                 WarnOnce("remap" + entity.Index, "SA: shape retarget failed (" + remap + ").");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             var membershipChanged = !SameMembers(ordered.Slice(0, active), state, active);
@@ -459,7 +447,6 @@ namespace SA.Shape.Unity
             if (smooth != AnimationError.None)
             {
                 WarnOnce("smooth" + entity.Index, "SA: shape timeline smoothing failed (" + smooth + ").");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             if (publishGeometry)

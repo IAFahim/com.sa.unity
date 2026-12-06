@@ -32,6 +32,7 @@ namespace SA
 
         public GraphicsBuffer SkinMatrixBuffer => pipeline?.SkinMatrices.Buffer;
         internal GraphicsBuffer PoseBuffer => pipeline?.Poses.Buffer;
+        internal GraphicsBuffer SharedInfluenceBuffer => pipeline?.SharedInfluenceBuffer;
         internal int PoseBase(Entity rigEntity)
         {
             if (!EntityManager.HasComponent<PoseSlot>(rigEntity))
@@ -160,8 +161,8 @@ namespace SA
             foreach (var rig in changedRigAssets)
                 if (rig.Value.IsCreated)
                     pipeline.Registry.Add(rig.Value);
-            using (var changed = changedAssets.ToEntityArray(Allocator.Temp))
-                foreach (var entity in changed)
+            using (var changedAssetEntities = changedAssets.ToEntityArray(Allocator.Temp))
+                foreach (var entity in changedAssetEntities)
                 {
                     foreach (var clip in EntityManager.GetBuffer<ClipAsset>(entity, true))
                         if (clip.Value.IsCreated)
@@ -170,8 +171,8 @@ namespace SA
                         if (mask.Value.IsCreated)
                             pipeline.Registry.Add(mask.Value);
                 }
-            using var changed = (changedRigAssets.Length > 0 ? skins : changedSkins).ToComponentDataArray<Skin>(Allocator.Temp);
-            foreach (var skin in changed)
+            using var changedSkinAssets = (changedRigAssets.Length > 0 ? skins : changedSkins).ToComponentDataArray<Skin>(Allocator.Temp);
+            foreach (var skin in changedSkinAssets)
             {
                 if (!skin.Value.IsCreated || !EntityManager.HasComponent<Rig>(skin.Rig))
                     continue;
@@ -392,12 +393,9 @@ namespace SA
                 var assets = clips.AsNativeArray().AsReadOnlySpan();
                 var maskAssets = masks.AsNativeArray().AsReadOnlySpan();
                 System.Span<int> order = stackalloc int[states.Length];
-                var count = Evaluation.OrderOverrides(states, order);
-                for (var i = 0; i < count; i++)
-                    FillMotion(ref rig, states[order[i]], assets, maskAssets, ref at);
-                for (var i = 0; i < states.Length; i++)
-                    if (states[i].Mode != ClipMode.Override)
-                        FillMotion(ref rig, states[i], assets, maskAssets, ref at);
+                Evaluation.OrderByLayer(states, order);
+                foreach (var i in order)
+                    FillMotion(ref rig, states[i], assets, maskAssets, ref at);
             }
 
             void FillMotion(ref RigBlob rig, in ClipState state, System.ReadOnlySpan<ClipAsset> assets, System.ReadOnlySpan<MaskAsset> masks, ref RigTally at)

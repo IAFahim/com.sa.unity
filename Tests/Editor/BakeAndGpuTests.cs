@@ -7,6 +7,7 @@ using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Mathematics;
+using Unity.Transforms;
 using UnityEditor;
 using UnityEngine;
 using Hash128 = Unity.Entities.Hash128;
@@ -148,6 +149,50 @@ namespace SA.Tests
             {
                 sampled.Dispose();
             }
+        }
+
+        [Test]
+        public void CanonicalExtractionRejectsCollisionBeforeWritingTheManifest()
+        {
+            var first = new AnimationClip { name = "Idle" };
+            var second = new AnimationClip { name = "Idle" };
+            created.Add(first);
+            created.Add(second);
+            var path = Path.GetFullPath(Path.Combine(Application.dataPath, "../Temp/sa/c08/_manifest.json"));
+            var before = File.Exists(path) ? File.ReadAllBytes(path) : null;
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new Regex("both write 'Collision/Idle.json'"));
+            Assert.AreEqual(0, CanonicalBakeExtract.Extract(new List<CanonicalBakeExtract.SliceEntry>
+            {
+                new CanonicalBakeExtract.SliceEntry { RigPath = "Assets/TestCollision.fbx", RigName = "Collision", Clip = first },
+                new CanonicalBakeExtract.SliceEntry { RigPath = "Assets/TestCollision.fbx", RigName = "Collision", Clip = second }
+            }));
+            Assert.AreEqual(before != null, File.Exists(path));
+            if (before != null)
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+        }
+
+        [Test]
+        public void AdaptiveBakeCanAcceptNativeRateWhenTheMaximumRateWouldExceedTheBudget()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var skeleton = new List<Transform>();
+            for (var i = 0; i < 120; i++)
+                skeleton.Add(Node("Bone" + i, root, Vector3.zero, Quaternion.identity));
+            var clip = new AnimationClip { name = "Long linear clip", frameRate = 30f };
+            created.Add(clip);
+            clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 60f, 0.6f));
+            Assert.IsTrue(RigBuilder.FitsClipBudget(clip, 0f, skeleton.Count));
+            Assert.IsFalse(RigBuilder.FitsClipBudget(clip, 120f, skeleton.Count));
+
+            var id = RigBuilder.RigId(root, skeleton);
+            using var adaptive = RigBuilder.BuildClip(root, skeleton, clip, 0f, id, RigBuilder.ClipKey(root, clip, 0f, id));
+            using var fixedRate = RigBuilder.BuildClip(root, skeleton, clip, 30f, id, RigBuilder.ClipKey(root, clip, 30f, id));
+            Assert.IsTrue(adaptive.IsCreated);
+            Assert.AreEqual(1801, adaptive.Value.FrameCount);
+            ref var actual = ref adaptive.Value;
+            ref var expected = ref fixedRate.Value;
+            for (var i = 0; i < expected.Samples.Length; i++)
+                Assert.AreEqual(expected.Samples[i].Position, actual.Samples[i].Position);
         }
 
         [Test]
@@ -344,6 +389,13 @@ namespace SA.Tests
             TestRigs.RequireGpu();
             var rig = TestRigs.Build(5, 0.8f, tangents, mirror);
             rig.Clips[1].Mirror = mirror;
+            if (mirror)
+            {
+                ref var clip = ref rig.Clips[1].Value.Value;
+                for (var i = 0; i < clip.Samples.Length; i += 2)
+                    clip.Samples[i].Scale = new float3(1f, 2f, 1f);
+                clip.Reference[0].Scale = new float3(1f, 2f, 1f);
+            }
             var skinBuilder = new BlobBuilder(Allocator.Temp);
             ref var skinRoot = ref skinBuilder.ConstructRoot<SkinBlob>();
             skinRoot.Id = new Hash128(9, 9, 9, 9);
@@ -370,7 +422,9 @@ namespace SA.Tests
                 pipeline.Registry.Add(skin);
                 var record = pipeline.Registry.Rigs[rig.Value.Id];
                 var motions = new NativeList<GpuMotion>(Allocator.Temp);
-                for (var i = 0; i < states.Length; i++)
+                System.Span<int> order = stackalloc int[states.Length];
+                Evaluation.OrderByLayer(TestRigs.View(states), order);
+                foreach (var i in order)
                     if (Evaluation.Contributes(ref rig.Value, rig.Clips, rig.Masks, states[i]))
                         motions.Add(GpuFrame.Motion(ref rig.Clips[states[i].Clip.Index].Value.Value, states[i], pipeline.Registry.ClipSamples[rig.Clips[states[i].Clip.Index].Value.Value.Id], pipeline.Registry.MaskBases[rig.Masks[states[i].Mask.Index].Value.Value.Id], Evaluation.Mirrored(rig.Clips, states[i])));
                 var instances = new NativeArray<GpuInstance>(1, Allocator.Temp);
@@ -414,6 +468,8 @@ namespace SA.Tests
                 AssertNear(model1, poses[1]);
                 AssertNear(PoseAlgebra.Mul(PoseAlgebra.Mul(skin.Value.MeshFromRig, model1), skin.Value.Bindposes[0]), matrices[1]);
                 AssertNear(PoseAlgebra.Mul(skin.Value.MeshFromRig, model0), matrices[2]);
+                if (mirror && !offsets)
+                    AssertMirroredCpuMatrices(world, rig, view.ToArray(), poses);
             }
             finally
             {
@@ -422,6 +478,38 @@ namespace SA.Tests
                 rig.Dispose();
                 skin.Dispose();
             }
+        }
+
+        static void AssertMirroredCpuMatrices(World world, TestRig rig, ClipState[] states, float4x4[] gpu)
+        {
+            var manager = world.EntityManager;
+            var entity = manager.CreateEntity(typeof(Rig), typeof(CpuEngine));
+            var root = manager.CreateEntity(typeof(LocalTransform), typeof(PoseDriven));
+            var child = manager.CreateEntity(typeof(LocalTransform), typeof(PoseDriven));
+            manager.SetComponentData(entity, new Rig { Value = rig.Skeleton });
+            rig.Attach(manager, entity);
+            var playback = manager.AddBuffer<ClipState>(entity);
+            foreach (var state in states)
+                playback.Add(state);
+            var bones = manager.AddBuffer<BoneEntity>(entity);
+            bones.Add(new BoneEntity { Value = root });
+            bones.Add(new BoneEntity { Value = child });
+            var channels = new bool[2];
+            RigBaker.RecordScaleChannels(ref rig.Clips[1].Value.Value, channels);
+            Assert.IsTrue(channels[0]);
+            Assert.IsFalse(channels[1]);
+            var baked = manager.AddBuffer<BakedBone>(entity);
+            baked.Add(new BakedBone { Value = root, NeedsPostTransform = RigBaker.NeedsPostTransform(ref rig.Value, channels, 0) });
+            baked.Add(new BakedBone { Value = child, NeedsPostTransform = RigBaker.NeedsPostTransform(ref rig.Value, channels, 1) });
+            world.GetOrCreateSystemManaged<SkinBindingBakingSystem>().Update();
+            Assert.IsTrue(manager.HasComponent<PostTransformMatrix>(child));
+
+            world.GetOrCreateSystem<CpuPoseSystem>().Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            var parent = math.mul(manager.GetComponentData<LocalTransform>(root).ToMatrix(), manager.GetComponentData<PostTransformMatrix>(root).Value);
+            var local = math.mul(manager.GetComponentData<LocalTransform>(child).ToMatrix(), manager.GetComponentData<PostTransformMatrix>(child).Value);
+            AssertNear(PoseAlgebra.Affine(parent), gpu[0]);
+            AssertNear(PoseAlgebra.Affine(math.mul(parent, local)), gpu[1]);
         }
 
         static void AssertNear(float3x4 expected, float4x4 actual)

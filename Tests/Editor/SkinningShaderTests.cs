@@ -1,9 +1,13 @@
 using NUnit.Framework;
 using SA.Animation;
 using SA.Motion.Numerics;
+using Unity.Collections;
+using Unity.Entities;
 using Unity.Mathematics;
+using Unity.Transforms;
 using UnityEditor;
 using UnityEngine;
+using Hash128 = Unity.Entities.Hash128;
 
 namespace SA.Tests
 {
@@ -13,7 +17,7 @@ namespace SA.Tests
         public void SkinningSystemInitializesTheSentinelBeforeAnySkinIsLoaded()
         {
             TestRigs.RequireGpu();
-            using var world = new global::Unity.Entities.World("SA.ShaderStartup");
+            using var world = new World("SA.ShaderStartup");
             var system = world.GetOrCreateSystemManaged<SkinningSystem>();
             var matrices = new float4x4[1];
             system.SkinMatrixBuffer.GetData(matrices);
@@ -21,6 +25,70 @@ namespace SA.Tests
             var influences = new uint4[1];
             system.Registry.InfluenceBuffer.Buffer.GetData(influences);
             Assert.AreEqual(uint4.zero, influences[0]);
+        }
+
+        [Test, Explicit("Allocates large influence buffers to exercise the dispatch boundary.")]
+        public void AnotherWorldCanGrowTheInfluenceBufferWithoutLosingLiveSkinData()
+        {
+            TestRigs.RequireGpu();
+            const int boundary = 65535 * 64;
+            using var rig = TestRigs.Build();
+            using var firstSkin = LargeSkin(1, boundary + 4);
+            using var nextSkin = LargeSkin(2, 8);
+            using var firstWorld = new World("SA.Influences.Live");
+            using var nextWorld = new World("SA.Influences.Streaming");
+            var skinEntity = AddSkin(firstWorld, rig, firstSkin);
+            var firstSystem = firstWorld.GetOrCreateSystemManaged<SkinningSystem>();
+            firstSystem.Update();
+            var start = (int)firstWorld.EntityManager.GetComponentData<SkinBinding>(skinEntity).InfluenceBase;
+            Assert.Greater(start, 0);
+            var previous = firstSystem.SharedInfluenceBuffer;
+            Assert.Greater(previous.count, boundary);
+            AssertInfluences(previous, start, boundary);
+
+            AddSkin(nextWorld, rig, nextSkin);
+            nextWorld.GetOrCreateSystemManaged<SkinningSystem>().Update();
+            var grown = firstSystem.SharedInfluenceBuffer;
+            Assert.AreNotSame(previous, grown);
+            AssertInfluences(grown, start, boundary);
+            firstSystem.Update();
+            Assert.AreEqual((uint)start, firstWorld.EntityManager.GetComponentData<SkinBinding>(skinEntity).InfluenceBase);
+            AssertInfluences(grown, start, boundary);
+        }
+
+        static BlobAssetReference<SkinBlob> LargeSkin(uint id, int count)
+        {
+            using var builder = new BlobBuilder(Allocator.Temp);
+            ref var skin = ref builder.ConstructRoot<SkinBlob>();
+            skin.Id = new Hash128(id, 1, 2, 3);
+            skin.MeshFromRig = PoseAlgebra.Affine(GpuFrame.Identity);
+            builder.Allocate(ref skin.Bones, 1)[0] = 0;
+            builder.Allocate(ref skin.Bindposes, 1)[0] = PoseAlgebra.Affine(GpuFrame.Identity);
+            var influences = builder.Allocate(ref skin.Influences, count);
+            for (var i = 0; i < count; i++)
+                influences[i] = new uint4(0, 0, (uint)(i % 65535 + 1), 0);
+            return builder.CreateBlobAssetReference<SkinBlob>(Allocator.Persistent);
+        }
+
+        static Entity AddSkin(World world, TestRig rig, BlobAssetReference<SkinBlob> skin)
+        {
+            var manager = world.EntityManager;
+            var root = manager.CreateEntity(typeof(Rig), typeof(PoseSlot), typeof(LocalToWorld), typeof(ClipState));
+            manager.SetComponentData(root, new Rig { Value = rig.Skeleton });
+            rig.Attach(manager, root);
+            var entity = manager.CreateEntity(typeof(Skin), typeof(SkinBinding));
+            manager.SetComponentData(entity, new Skin { Rig = root, Value = skin });
+            return entity;
+        }
+
+        static void AssertInfluences(GraphicsBuffer buffer, int start, int boundary)
+        {
+            var actual = new uint4[1];
+            foreach (var sample in new[] { 0, boundary - start - 1, boundary - start, boundary + 3 })
+            {
+                buffer.GetData(actual, 0, start + sample, 1);
+                Assert.AreEqual(new uint4(0, 0, (uint)(sample % 65535 + 1), 0), actual[0]);
+            }
         }
 
         static float4[] Dispatch(float4x4[] palette, uint4 packed, float3 position, float3 normal, float3 tangent, uint matrixBase = 1)

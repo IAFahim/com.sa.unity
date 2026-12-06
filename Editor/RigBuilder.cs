@@ -45,8 +45,7 @@ namespace SA.Editor
         {
             const long maxBytes = 256L * 1024 * 1024;
             const long bytesPerSample = 384;
-            var rate = ResolveSampleRate(clip, sampleRate) * (sampleRate == 0f ? MaxRateFactor : 1);
-            var frames = FrameCount(clip, rate);
+            var frames = FrameCount(clip, sampleRate);
             var samples = (long)frames * boneCount;
             return frames > 0 && samples <= maxBytes / bytesPerSample;
         }
@@ -383,15 +382,16 @@ namespace SA.Editor
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
         {
-            if (!FitsClipBudget(clip, sampleRate, skeleton.Count))
-                return default;
             var adaptive = !(sampleRate > 0f && float.IsFinite(sampleRate));
             var rate = ResolveSampleRate(clip, sampleRate);
             for (var factor = 1; ; factor *= 2)
             {
+                var attemptRate = rate * factor;
+                if (!FitsClipBudget(clip, attemptRate, skeleton.Count))
+                    return default;
                 var attemptNotes = notes != null ? new List<string>() : null;
                 var measure = adaptive && factor < MaxRateFactor;
-                var baked = BuildClipAt(root, skeleton, clip, rate * factor, rigId, id, inPlace, motionBone, attemptNotes, footIK, measure, out var gap);
+                var baked = BuildClipAt(root, skeleton, clip, attemptRate, rigId, id, inPlace, motionBone, attemptNotes, footIK, measure, out var gap);
                 if (!measure || gap <= 1f)
                 {
                     if (attemptNotes != null)

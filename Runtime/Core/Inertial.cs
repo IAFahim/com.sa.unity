@@ -69,9 +69,11 @@ namespace SA
         public static BonePose Outgoing(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone, in BonePose offset, bool offsetLive) =>
             Outgoing(ref rig, clips, masks, states, bone, offset, offsetLive, float3x3.identity);
 
-        public static BonePose Outgoing(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone, in BonePose offset, bool offsetLive, in float3x3 parent)
+        public static BonePose Outgoing(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone, in BonePose offset, bool offsetLive, in float3x3 parent) =>
+            Outgoing(Evaluation.Bone(ref rig, clips, masks, states, bone), offset, offsetLive, parent);
+
+        internal static BonePose Outgoing(in BonePose pose, in BonePose offset, bool offsetLive, in float3x3 parent)
         {
-            var pose = Evaluation.Bone(ref rig, clips, masks, states, bone);
             if (!offsetLive)
                 return pose;
             var turned = PoseAlgebra.Offset(pose, new BonePose { Position = float3.zero, Rotation = offset.Rotation, Scale = offset.Scale });

@@ -51,7 +51,8 @@ namespace SA.Editor
             foreach (var motion in authoring.GetComponents<IMotionClips>())
                 DependsOn((UnityEngine.Object)motion);
             foreach (var source in authoring.GetComponents<IRigClipSource>())
-                DependsOn((UnityEngine.Object)source);
+                if (source is not IMotionClips)
+                    DependsOn((UnityEngine.Object)source);
             var features = authoring.GetComponents<ICpuPoseFeature>();
             foreach (var feature in features)
                 DependsOn((UnityEngine.Object)feature);
@@ -146,9 +147,7 @@ namespace SA.Editor
                 AddBlobAssetWithCustomHash(ref rig, rigId);
             }
 
-            var entity = GetEntity(TransformUsageFlags.Dynamic);
-            AddComponent(entity, new Rig { Value = rig });
-            var clipAssets = AddBuffer<ClipAsset>(entity);
+            var resolvedClips = new List<ClipAsset>(clips.Count);
             var humanoid = animator != null && animator.avatar != null && animator.avatar.isHuman;
             var footIKClips = AnimationDiscovery.FootIKClips(authoring);
             var nonuniform = new bool[skeleton.Count];
@@ -165,6 +164,11 @@ namespace SA.Editor
                 {
                     var notes = fit == ClipFit.Fits ? new List<string>() : null;
                     asset = RigBuilder.BuildClip(root, skeleton, clip, sampleRate, rigId, id, inPlace, authoring.MotionBone, notes, footIK);
+                    if (!asset.IsCreated)
+                    {
+                        Debug.LogError($"SA: {authoring.name}: clip '{clip.name}' exceeds the sampling memory limit. Lower SampleRate or shorten the clip.", authoring);
+                        return;
+                    }
                     if (notes != null)
                         foreach (var note in notes)
                             Debug.LogWarning($"SA: {authoring.name}: clip '{clip.name}' {note}", authoring);
@@ -172,8 +176,13 @@ namespace SA.Editor
                 }
                 if (cpu)
                     RecordScaleChannels(ref asset.Value, nonuniform);
-                clipAssets.Add(new ClipAsset { Value = asset, NameHash = RigBuilder.Hash(AnimationDiscovery.Name(authoring, clip, clips)), FootIK = authoring.UsesFootIK(clip) ? 1f : 0f, Mirror = authoring.IsMirrored(clip) });
+                resolvedClips.Add(new ClipAsset { Value = asset, NameHash = RigBuilder.Hash(AnimationDiscovery.Name(authoring, clip, clips)), FootIK = authoring.UsesFootIK(clip) ? 1f : 0f, Mirror = authoring.IsMirrored(clip) });
             }
+            var entity = GetEntity(TransformUsageFlags.Dynamic);
+            AddComponent(entity, new Rig { Value = rig });
+            var clipAssets = AddBuffer<ClipAsset>(entity);
+            foreach (var clip in resolvedClips)
+                clipAssets.Add(clip);
             var maskAssets = AddBuffer<MaskAsset>(entity);
             for (var m = -1; m < masks.Count; m++)
             {
@@ -198,7 +207,7 @@ namespace SA.Editor
                 maskAssets.Add(new MaskAsset { Value = asset });
             }
             AddComponent(entity, new TimeScale { Value = authoring.TimeScale });
-            if (authoring.GetComponents<IMotionClips>().Length > 0)
+            if (AnimationDiscovery.MotionCount(authoring) > 0)
                 AddComponent<MotionDriver>(entity);
             AddComponent(entity, new PoseSlot { Base = -1 });
             var states = AddBuffer<ClipState>(entity);
@@ -238,7 +247,7 @@ namespace SA.Editor
                 AddBuffer<TransitionIntent>(entity);
             var baked = AddBuffer<BakedBone>(entity);
             for (var b = 0; b < boneEntities.Length; b++)
-                baked.Add(new BakedBone { Value = boneEntities[b], NeedsPostTransform = nonuniform[b] });
+                baked.Add(new BakedBone { Value = boneEntities[b], NeedsPostTransform = NeedsPostTransform(ref rig.Value, nonuniform, b) });
 
             var bakedClips = new List<BlobAssetReference<Clip>>(clipAssets.Length);
             for (var i = 0; i < clipAssets.Length; i++)
@@ -268,7 +277,13 @@ namespace SA.Editor
                 bakedSkins.Add(entry);
         }
 
-        static void RecordScaleChannels(ref Clip clip, bool[] channels)
+        internal static bool NeedsPostTransform(ref RigBlob rig, bool[] channels, int bone)
+        {
+            var source = Mirroring.Source(ref rig, bone);
+            return channels[bone] || source >= 0 && channels[source];
+        }
+
+        internal static void RecordScaleChannels(ref Clip clip, bool[] channels)
         {
             for (var b = 0; b < channels.Length; b++)
             {

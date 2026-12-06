@@ -41,28 +41,26 @@ namespace SA
             return layer != int.MaxValue;
         }
 
-        internal static int OrderOverrides(ReadOnlySpan<ClipState> states, Span<int> order)
+        internal static void OrderByLayer(ReadOnlySpan<ClipState> states, Span<int> order)
         {
-            var count = 0;
             for (var i = 0; i < states.Length; i++)
             {
-                var state = states[i];
-                if (state.Mode != ClipMode.Override)
-                    continue;
-                var at = count;
-                while (at > 0 && Before(state, states[order[at - 1]]))
+                var at = i;
+                while (at > 0 && Before(states[i], states[order[at - 1]]))
                 {
                     order[at] = order[at - 1];
                     at--;
                 }
                 order[at] = i;
-                count++;
             }
-            return count;
         }
 
         static bool Before(in ClipState a, in ClipState b)
         {
+            if (a.Layer != b.Layer)
+                return a.Layer < b.Layer;
+            if (a.Mode != ClipMode.Override || b.Mode != ClipMode.Override)
+                return a.Mode == ClipMode.Override;
             if (a.Clip.Index != b.Clip.Index)
                 return a.Clip.Index < b.Clip.Index;
             if (a.Mask.Index != b.Mask.Index)
@@ -81,38 +79,43 @@ namespace SA
         public static BonePose Bone(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states, int bone)
         {
             Span<int> order = stackalloc int[states.Length];
-            var count = OrderOverrides(states, order);
-            return Bone(ref rig, clips, masks, states, order.Slice(0, count), bone);
+            OrderByLayer(states, order);
+            return Bone(ref rig, clips, masks, states, order, bone);
         }
 
         internal static BonePose Bone(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states,
             ReadOnlySpan<int> order, int bone)
         {
             var pose = rig.Bones[bone].Rest;
-            var layer = -1;
-            while (NextLayer(states, layer, out layer))
+            for (var first = 0; first < order.Length;)
             {
-                var sum = default(PoseSum);
-                var anchor = float4.zero;
-                for (var i = 0; i < order.Length; i++)
+                var layer = states[order[first]].Layer;
+                var afterOverrides = first;
+                var anchor = -1;
+                var largest = 0f;
+                for (; afterOverrides < order.Length; afterOverrides++)
                 {
-                    var state = states[order[i]];
-                    if (state.Layer != layer)
-                        continue;
+                    var index = order[afterOverrides];
+                    var state = states[index];
+                    if (state.Layer != layer || state.Mode != ClipMode.Override)
+                        break;
                     var weight = Weight(ref rig, clips, masks, state, bone);
-                    if (weight <= 0f)
-                        continue;
-                    var sample = Sample(ref rig, clips, state, bone);
-                    if (sum.Weight == 0f)
-                        anchor = sample.Rotation.value;
-                    sum = PoseAlgebra.Add(sum, sample, weight, anchor);
+                    if (weight > largest)
+                    {
+                        largest = weight;
+                        anchor = index;
+                    }
                 }
-                if (sum.Weight > 0f)
-                    pose = PoseAlgebra.Lerp(pose, PoseAlgebra.Mean(sum), math.min(1f, sum.Weight));
-                for (var i = 0; i < states.Length; i++)
+                if (anchor >= 0)
+                    pose = BlendOverrides(ref rig, clips, masks, states, order.Slice(first, afterOverrides - first), bone, anchor, pose);
+
+                first = afterOverrides;
+                for (; first < order.Length; first++)
                 {
-                    var state = states[i];
-                    if (state.Layer != layer || state.Mode != ClipMode.Additive)
+                    var state = states[order[first]];
+                    if (state.Layer != layer)
+                        break;
+                    if (state.Mode != ClipMode.Additive)
                         continue;
                     var weight = Weight(ref rig, clips, masks, state, bone);
                     if (weight > 0f)
@@ -120,6 +123,25 @@ namespace SA
                 }
             }
             return pose;
+        }
+
+        static BonePose BlendOverrides(ref RigBlob rig, ReadOnlySpan<ClipAsset> clips, ReadOnlySpan<MaskAsset> masks, ReadOnlySpan<ClipState> states,
+            ReadOnlySpan<int> order, int bone, int anchorIndex, in BonePose pose)
+        {
+            var anchor = Sample(ref rig, clips, states[anchorIndex], bone);
+            var sum = default(PoseSum);
+            for (var i = 0; i < order.Length; i++)
+            {
+                var index = order[i];
+                var state = states[index];
+                var weight = Weight(ref rig, clips, masks, state, bone);
+                if (weight > 0f)
+                {
+                    var sample = index == anchorIndex ? anchor : Sample(ref rig, clips, state, bone);
+                    sum = PoseAlgebra.Add(sum, sample, weight, anchor.Rotation.value);
+                }
+            }
+            return PoseAlgebra.Lerp(pose, PoseAlgebra.Mean(sum), math.min(1f, sum.Weight));
         }
     }
 }

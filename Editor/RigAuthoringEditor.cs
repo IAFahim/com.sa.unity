@@ -122,7 +122,7 @@ namespace SA.Editor
 
         static void MotionHelp(RigAuthoring rig)
         {
-            if (rig.GetComponent<IMotionClips>() != null)
+            if (AnimationDiscovery.MotionCount(rig) > 0)
                 return;
             EditorGUILayout.HelpBox("No motion yet: the start animation plays and your own code can switch clips. A motion picks the clip for you. Single plays one clip, 1D picks by a value such as speed, 2D by a point, 8-way by a direction.", MessageType.None);
             EditorGUILayout.BeginHorizontal();

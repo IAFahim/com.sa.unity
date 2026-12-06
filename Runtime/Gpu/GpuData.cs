@@ -101,19 +101,37 @@ namespace SA
         static readonly int SourceId = Shader.PropertyToID("_Source");
         static readonly int DestinationId = Shader.PropertyToID("_Destination");
         static readonly int CopyCountId = Shader.PropertyToID("_CopyCount");
+        static readonly int CopyOffsetId = Shader.PropertyToID("_CopyOffset");
+        const int CopyThreads = 64;
+        const int MaxCopyElements = 65535 * CopyThreads;
 
         public void GrowPreserving(CommandBuffer commands, ComputeShader shader, int kernel, int count)
         {
             if (count <= Buffer.count)
                 return;
             var previous = Buffer;
-            Buffer = Create(math.max(count, previous.count * 3 / 2));
-            commands.Clear();
-            commands.SetComputeBufferParam(shader, kernel, SourceId, previous);
-            commands.SetComputeBufferParam(shader, kernel, DestinationId, Buffer);
-            commands.SetComputeIntParam(shader, CopyCountId, previous.count);
-            commands.DispatchCompute(shader, kernel, (previous.count + 63) / 64, 1, 1);
-            Graphics.ExecuteCommandBuffer(commands);
+            var grown = Create(math.max(count, previous.count * 3 / 2));
+            try
+            {
+                commands.Clear();
+                commands.SetComputeBufferParam(shader, kernel, SourceId, previous);
+                commands.SetComputeBufferParam(shader, kernel, DestinationId, grown);
+                for (var offset = 0; offset < previous.count;)
+                {
+                    var length = math.min(MaxCopyElements, previous.count - offset);
+                    commands.SetComputeIntParam(shader, CopyOffsetId, offset);
+                    commands.SetComputeIntParam(shader, CopyCountId, length);
+                    commands.DispatchCompute(shader, kernel, (length + CopyThreads - 1) / CopyThreads, 1, 1);
+                    offset += length;
+                }
+                Graphics.ExecuteCommandBuffer(commands);
+            }
+            catch
+            {
+                grown.Dispose();
+                throw;
+            }
+            Buffer = grown;
             previous.Dispose();
         }
 
@@ -134,6 +152,7 @@ namespace SA
         public void Dispose() => Buffer.Dispose();
     }
 
+    [global::Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
     internal sealed class GpuSkinResources : IDisposable
     {
         static GpuSkinResources current;
@@ -186,15 +205,29 @@ namespace SA
 
         public void Reserve(Range matrixRange, int matrixCount, Range influenceRange, int influenceCount)
         {
-            Matrices.GrowPreserving(commands, shader, copyMatrices, Place(matrices, matrixRange, matrixCount));
-            Influences.GrowPreserving(commands, shader, copyInfluences, Place(influences, influenceRange, influenceCount));
-            Bind();
+            var matrixStart = FindStart(matrices, matrixRange, matrixCount);
+            var influenceStart = FindStart(influences, influenceRange, influenceCount);
+            var matrixCapacity = math.max(matrixCount, matrixRange.Capacity);
+            var influenceCapacity = math.max(influenceCount, influenceRange.Capacity);
+            try
+            {
+                Matrices.GrowPreserving(commands, shader, copyMatrices, matrixStart + matrixCapacity);
+                Influences.GrowPreserving(commands, shader, copyInfluences, influenceStart + influenceCapacity);
+            }
+            finally
+            {
+                Bind();
+            }
+            matrixRange.Start = matrixStart;
+            matrixRange.Capacity = matrixCapacity;
+            influenceRange.Start = influenceStart;
+            influenceRange.Capacity = influenceCapacity;
         }
 
-        static int Place(List<Range> ranges, Range range, int count)
+        static int FindStart(List<Range> ranges, Range range, int count)
         {
             if (count <= range.Capacity)
-                return range.Start + range.Capacity;
+                return range.Start;
             var start = 1;
             var moved = true;
             while (moved)
@@ -208,9 +241,7 @@ namespace SA
                     moved = true;
                 }
             }
-            range.Start = start;
-            range.Capacity = count;
-            return start + count;
+            return start;
         }
 
         void Bind()
@@ -391,6 +422,8 @@ namespace SA
         readonly GpuSkinResources.Range matrixRange;
         readonly GpuSkinResources.Range influenceRange;
         int uploadedInfluences;
+
+        internal GraphicsBuffer SharedInfluenceBuffer => sharedSkin?.Influences.Buffer;
 
         public int MatrixOffset => sharedSkin != null ? matrixRange.Start - 1 : 0;
         public int InfluenceOffset => influenceRange?.Start ?? 0;

@@ -123,7 +123,7 @@ namespace SA.Editor
             try
             {
                 var wrote = CanonicalBakeExtract.Extract(approved);
-                result = $"Wrote {wrote} clips. Manifest at {ManifestPath}.";
+                result = wrote > 0 ? $"Wrote {wrote} clips. Manifest at {ManifestPath}." : "No clips written. See the Console for details.";
             }
             finally
             {

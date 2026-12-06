@@ -60,18 +60,6 @@ BonePose ReferenceBone(GpuMotion motion, GpuInstance instance, uint bone)
     return _Samples[reference + bone];
 }
 
-bool NextLayer(GpuInstance instance, int after, out int layer)
-{
-    layer = 2147483647;
-    for (uint i = 0; i < instance.MotionCount; i++)
-    {
-        int candidate = (int)_Motions[instance.MotionBase + i].Layer;
-        if (candidate > after && candidate < layer)
-            layer = candidate;
-    }
-    return layer != 2147483647;
-}
-
 BonePose EvaluateBone(GpuInstance instance, uint bone)
 {
     GpuBone rest = _Bones[instance.BoneBase + bone];
@@ -79,28 +67,54 @@ BonePose EvaluateBone(GpuInstance instance, uint bone)
     pose.Position = rest.RestPosition;
     pose.Rotation = rest.RestRotation;
     pose.Scale = rest.RestScale;
-    int layer = -1;
-    int found;
-    while (NextLayer(instance, layer, found))
+    uint first = instance.MotionBase;
+    uint end = first + instance.MotionCount;
+    while (first < end)
     {
-        layer = found;
+        uint layer = _Motions[first].Layer;
+        uint afterLayer = first + 1;
+        while (afterLayer < end)
+        {
+            if (_Motions[afterLayer].Layer != layer)
+                break;
+            afterLayer++;
+        }
         float3 position = 0;
         float4 rotation = 0;
-        float4 anchor = 0;
         float3 scale = 0;
         float total = 0;
         uint i;
-        for (i = 0; i < instance.MotionCount; i++)
+        uint anchorIndex = afterLayer;
+        float largest = 0;
+        for (i = first; i < afterLayer; i++)
         {
-            GpuMotion motion = _Motions[instance.MotionBase + i];
-            float weight = motion.Weight * _Masks[motion.MaskBase + bone];
-            if ((int)motion.Layer != layer || motion.Mode != 0u || weight <= 0)
+            GpuMotion motion = _Motions[i];
+            if (motion.Mode != 0u)
                 continue;
-            BonePose sample = SampleBone(motion, instance, bone);
-            if (total == 0)
-                anchor = sample.Rotation;
+            float weight = motion.Weight * _Masks[motion.MaskBase + bone];
+            if (weight > largest)
+            {
+                largest = weight;
+                anchorIndex = i;
+            }
+        }
+        BonePose anchor;
+        anchor.Position = 0;
+        anchor.Rotation = 0;
+        anchor.Scale = 0;
+        if (anchorIndex < afterLayer)
+            anchor = SampleBone(_Motions[anchorIndex], instance, bone);
+        for (i = first; i < afterLayer; i++)
+        {
+            GpuMotion motion = _Motions[i];
+            float weight = motion.Weight * _Masks[motion.MaskBase + bone];
+            if (motion.Mode != 0u || !(weight > 0))
+                continue;
+            BonePose sample = anchor;
+            if (i != anchorIndex)
+                sample = SampleBone(motion, instance, bone);
             position += weight * sample.Position;
-            rotation += weight * AlignRotation(sample.Rotation, anchor);
+            rotation += weight * AlignRotation(sample.Rotation, anchor.Rotation);
             scale += weight * sample.Scale;
             total += weight;
         }
@@ -112,14 +126,15 @@ BonePose EvaluateBone(GpuInstance instance, uint bone)
             mean.Scale = scale / total;
             pose = LerpPose(pose, mean, min(1.0, total));
         }
-        for (i = 0; i < instance.MotionCount; i++)
+        for (i = first; i < afterLayer; i++)
         {
-            GpuMotion motion = _Motions[instance.MotionBase + i];
+            GpuMotion motion = _Motions[i];
             float weight = motion.Weight * _Masks[motion.MaskBase + bone];
-            if ((int)motion.Layer != layer || motion.Mode != 1u || weight <= 0)
+            if (motion.Mode != 1u || weight <= 0)
                 continue;
             pose = AccumulatePose(pose, DeltaPose(SampleBone(motion, instance, bone), ReferenceBone(motion, instance, bone)), weight);
         }
+        first = afterLayer;
     }
     return pose;
 }
@@ -169,23 +184,29 @@ void Skin(uint3 id : SV_DispatchThreadID)
 #if defined(COPY_SKIN_MATRICES)
 StructuredBuffer<Affine> _Source;
 RWStructuredBuffer<Affine> _Destination;
-uint _CopyCount;
+uint _CopyCount, _CopyOffset;
 
 [numthreads(64, 1, 1)]
 void CopySkinMatrices(uint3 id : SV_DispatchThreadID)
 {
     if (id.x < _CopyCount)
-        _Destination[id.x] = _Source[id.x];
+    {
+        uint index = _CopyOffset + id.x;
+        _Destination[index] = _Source[index];
+    }
 }
 #elif defined(COPY_SKIN_INFLUENCES)
 StructuredBuffer<uint4> _Source;
 RWStructuredBuffer<uint4> _Destination;
-uint _CopyCount;
+uint _CopyCount, _CopyOffset;
 
 [numthreads(64, 1, 1)]
 void CopySkinInfluences(uint3 id : SV_DispatchThreadID)
 {
     if (id.x < _CopyCount)
-        _Destination[id.x] = _Source[id.x];
+    {
+        uint index = _CopyOffset + id.x;
+        _Destination[index] = _Source[index];
+    }
 }
 #endif

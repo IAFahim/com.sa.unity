@@ -103,7 +103,7 @@ namespace SA.Editor
             var avatar = animator != null ? animator.avatar : null;
             var clips = AnimationDiscovery.Clips(rig);
             var skins = rig.GetComponentsInChildren<SkinAuthoring>(true).Length;
-            var motions = rig.GetComponents<IMotionClips>().Length;
+            var motions = AnimationDiscovery.MotionCount(rig);
             var text = new System.Text.StringBuilder("SA: set up '" + rig.name + "'.");
             text.Append(avatar != null ? " Avatar '" + avatar.name + (avatar.isHuman ? "' (humanoid)." : "' (not humanoid: Leg IK then needs bones named like a humanoid).") : " NO AVATAR FOUND: Leg IK and retargeting need one. Assign it on the Animator.");
             text.Append(skins > 0 ? " " + skins + " skinned mesh" + (skins == 1 ? "" : "es") + " converted." : " NO SKINNED MESH converted: the character will be invisible. Check that the model has a Skinned Mesh Renderer.");

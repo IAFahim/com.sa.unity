@@ -426,6 +426,57 @@ namespace SA.Tests
             Assert.AreEqual(3, system.Registry.MaskBases.Count);
         }
 
+        [TestCase(179f, 0f)]
+        [TestCase(80f, 1e-6f)]
+        public void OverridePoseMatchesGpuAndSurvivesAReorderedFade(float degrees, float incoming)
+        {
+            TestRigs.RequireGpu();
+            using var rig = TestRigs.Build();
+            using var world = new World("SA.OverrideAnchor");
+            var manager = world.EntityManager;
+            var entity = manager.CreateEntity(typeof(Rig), typeof(PoseSlot), typeof(Unity.Transforms.LocalToWorld), typeof(ClipState));
+            manager.SetComponentData(entity, new Rig { Value = rig.Skeleton });
+            ref var first = ref rig.Clips[0].Value.Value;
+            ref var second = ref rig.Clips[1].Value.Value;
+            first.Samples[0] = BonePose.Identity;
+            first.Samples[0].Rotation = new quaternion(0f, 0f, 1f, 0f);
+            first.Samples[(first.FrameCount - 1) * 2] = BonePose.Identity;
+            first.Samples[(first.FrameCount - 1) * 2].Rotation = quaternion.RotateZ(math.radians(degrees));
+            second.Samples[0] = BonePose.Identity;
+            second.Samples[0].Rotation = quaternion.RotateZ(math.radians(-degrees));
+            rig.Attach(manager, entity);
+            manager.CreateEntity(typeof(Skin), typeof(SkinBinding));
+            var system = world.GetOrCreateSystemManaged<SkinningSystem>();
+            var states = manager.GetBuffer<ClipState>(entity);
+            var a = new ClipState { Clip = new ClipId(0), Phase = 1f, Wrap = Wrap.Clamp, Weight = 0.5f, Fade = 1f };
+            var b = new ClipState { Clip = new ClipId(1), Wrap = Wrap.Clamp, Weight = 0.5f, Fade = 1f };
+            var entering = new ClipState { Clip = new ClipId(0), Wrap = Wrap.Clamp, Weight = incoming, Fade = 1f };
+            states.Add(a);
+            states.Add(b);
+            var zero = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(states), 0);
+            var expected = incoming == 0f ? new quaternion(0f, 0f, 1f, 0f) : quaternion.identity;
+            Assert.Greater(math.abs(math.dot(zero.Rotation.value, expected.value)), 1f - 1e-6f);
+
+            states.Add(entering);
+            var faded = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(states), 0);
+            Assert.Less(math.distance(faded.Rotation.value, zero.Rotation.value), 2e-6f);
+            system.Update();
+            var originalGpu = new float4x4[1];
+            system.PoseBuffer.GetData(originalGpu, 0, system.PoseBase(entity), 1);
+            AssertMatrix(PoseAlgebra.Affine(faded), originalGpu[0]);
+
+            states = manager.GetBuffer<ClipState>(entity);
+            states[0] = entering;
+            states[1] = a;
+            states[2] = b;
+            var reordered = Evaluation.Bone(ref rig.Value, rig.Clips, rig.Masks, TestRigs.View(states), 0);
+            Assert.AreEqual(math.asuint(faded.Rotation.value), math.asuint(reordered.Rotation.value));
+            system.Update();
+            var reorderedGpu = new float4x4[1];
+            system.PoseBuffer.GetData(reorderedGpu, 0, system.PoseBase(entity), 1);
+            Assert.AreEqual(originalGpu[0], reorderedGpu[0]);
+        }
+
         static void AssertSystemSkin(EntityManager manager, SkinningSystem system, Entity entity, Entity skin)
         {
             var rig = manager.GetComponentData<Rig>(entity).Value;

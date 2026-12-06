@@ -484,6 +484,63 @@ namespace SA.Tests
             Assert.AreEqual(committed.Z, displayed[2].Position.Z, 1e-6f);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RejectedBlendPreservesTheClockSamplesAndPendingSeek(bool shaped)
+        {
+            var calibration = Calibration();
+            var table = TableBytes(calibration);
+            LoadBinding(table, calibration, out var binding, out _);
+            TestDefinition(binding.Target, out var channels, out var offsets, out var skin);
+            using var clipA = ClipBlob(ClipBytes(0.4f, 1.0), 1.0);
+            using var clipB = ClipBlob(ClipBytes(-0.3f, 2.0), 2.0);
+            using var tableBlob = TableBlob(table, calibration);
+            using var shapeBlob = ShapeBlob(TestProfile(binding.Target), channels, offsets, skin);
+            using var world = new World("SA.Timeline.Rejection");
+            var entity = BuildRig(world, tableBlob, clipA, clipB, shaped ? shapeBlob : default, 0f);
+            var manager = world.EntityManager;
+            using var rigBlob = manager.GetComponentData<Rig>(entity).Value;
+            var contributions = manager.GetBuffer<SharedContribution>(entity);
+            var second = contributions[1];
+            second.Weight = 0.5f;
+            contributions[1] = second;
+
+            StepWorld(world, 1.0 / 60.0);
+            var clock = manager.GetComponentData<SharedClock>(entity);
+            var firstSample = manager.GetBuffer<SharedContribution>(entity)[0].Sample;
+            var secondSample = manager.GetBuffer<SharedContribution>(entity)[1].Sample;
+            var rotations = BoneRotations(world, entity);
+            contributions = manager.GetBuffer<SharedContribution>(entity);
+            second = contributions[1];
+            second.Weight = 1.01f;
+            contributions[1] = second;
+            world.SetTime(new TimeData(1.0, 1f));
+            world.GetOrCreateSystemManaged<SharedFamilySystem>().Update();
+            world.GetOrCreateSystemManaged<ShapeTimelineSystem>().Update();
+            Assert.AreEqual(clock, manager.GetComponentData<SharedClock>(entity));
+            Assert.AreEqual(firstSample, manager.GetBuffer<SharedContribution>(entity)[0].Sample);
+            Assert.AreEqual(secondSample, manager.GetBuffer<SharedContribution>(entity)[1].Sample);
+            CollectionAssert.AreEqual(rotations, BoneRotations(world, entity));
+
+            SharedFamilyControl.Seek(ref clock, 0.5);
+            manager.SetComponentData(entity, clock);
+            StepWorld(world, 1.1);
+            Assert.AreEqual(clock, manager.GetComponentData<SharedClock>(entity));
+            Assert.AreEqual(firstSample, manager.GetBuffer<SharedContribution>(entity)[0].Sample);
+            Assert.AreEqual(secondSample, manager.GetBuffer<SharedContribution>(entity)[1].Sample);
+
+            contributions = manager.GetBuffer<SharedContribution>(entity);
+            second.Weight = 0.5f;
+            contributions[1] = second;
+            StepWorld(world, 1.2);
+            var resumed = manager.GetComponentData<SharedClock>(entity);
+            Assert.AreEqual(0.5, resumed.Seconds);
+            Assert.AreEqual(0, resumed.Seek);
+            Assert.AreEqual(clock.Tick + 1, resumed.Tick);
+            Assert.AreEqual(0.5, manager.GetBuffer<SharedContribution>(entity)[0].Sample);
+            Assert.AreEqual(0.5, manager.GetBuffer<SharedContribution>(entity)[1].Sample);
+        }
+
         [Test]
         public void NeutralShapeMatchesUnshapedTimeline()
         {

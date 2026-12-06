@@ -122,7 +122,7 @@ namespace SA
                 ref var blob = ref rig.Value.Value;
                 var view = states.AsNativeArray().AsReadOnlySpan();
                 Span<int> order = stackalloc int[view.Length];
-                var ordered = order.Slice(0, Evaluation.OrderOverrides(view, order));
+                Evaluation.OrderByLayer(view, order);
                 var count = math.min(bones.Length, blob.Bones.Length);
                 for (var b = 0; b < count; b++)
                 {
@@ -130,7 +130,7 @@ namespace SA
                     if (!Owners.TryGetValue(entity, out var owner) || owner != rigEntity
                         || !Driven.HasComponent(entity) || !Driven.IsComponentEnabled(entity) || !Transforms.HasComponent(entity))
                         continue;
-                    var pose = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), masks.AsNativeArray().AsReadOnlySpan(), view, ordered, b);
+                    var pose = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), masks.AsNativeArray().AsReadOnlySpan(), view, order, b);
                     BoneWrite.Apply(entity, pose, ref Transforms, ref PostTransforms);
                 }
             }
@@ -154,7 +154,7 @@ namespace SA
                 ref var blob = ref rig.Value.Value;
                 var view = states.AsNativeArray().AsReadOnlySpan();
                 Span<int> order = stackalloc int[view.Length];
-                var ordered = order.Slice(0, Evaluation.OrderOverrides(view, order));
+                Evaluation.OrderByLayer(view, order);
                 var maskView = masks.AsNativeArray().AsReadOnlySpan();
                 var pending = intents.AsNativeArray().AsReadOnlySpan();
                 var delta = math.abs(DeltaTime * scale.Value);
@@ -185,7 +185,7 @@ namespace SA
                         continue;
                     }
                     ref var transition = ref transitions.ElementAt(b);
-                    var destination = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), maskView, view, ordered, b);
+                    var destination = Evaluation.Bone(ref blob, clips.AsNativeArray().AsReadOnlySpan(), maskView, view, order, b);
                     if (beginning)
                         outgoing[b] = math.mul(parentBefore, Inertial.Linear(transition, destination));
                     var begin = Inertial.Begins(pending, maskView, b, out var seconds);
@@ -234,6 +234,17 @@ namespace SA
                     var beforeLive = (frames.Offsets & RecentFrames.Before) != 0;
                     var count = math.min(blob.Bones.Length, transitions.Length);
                     var beginning = Inertial.AnyPending(pending);
+                    Span<int> currentOrder = stackalloc int[beginning ? view.Length : 0];
+                    Span<int> latestOrder = stackalloc int[beginning && frames.Count > 0 ? latest.Length : 0];
+                    Span<int> beforeOrder = stackalloc int[beginning && frames.Count > 1 ? before.Length : 0];
+                    if (beginning)
+                    {
+                        Evaluation.OrderByLayer(view, currentOrder);
+                        if (frames.Count > 0)
+                            Evaluation.OrderByLayer(latest, latestOrder);
+                        if (frames.Count > 1)
+                            Evaluation.OrderByLayer(before, beforeOrder);
+                    }
                     var latestLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
                     var beforeLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
                     for (var b = 0; b < count; b++)
@@ -246,9 +257,13 @@ namespace SA
                             var linked = parent >= 0 && parent < b;
                             var latestParent = linked ? latestLinear[parent] : float3x3.identity;
                             var beforeParent = linked ? beforeLinear[parent] : float3x3.identity;
-                            var current = Evaluation.Bone(ref blob, clipView, maskView, view, b);
-                            var latestPose = frames.Count > 0 ? Inertial.Outgoing(ref blob, clipView, maskView, latest, b, bone.Latest, latestLive, latestParent) : current;
-                            var beforePose = frames.Count > 1 ? Inertial.Outgoing(ref blob, clipView, maskView, before, b, bone.Before, beforeLive, beforeParent) : latestPose;
+                            var current = Evaluation.Bone(ref blob, clipView, maskView, view, currentOrder, b);
+                            var latestPose = frames.Count > 0
+                                ? Inertial.Outgoing(Evaluation.Bone(ref blob, clipView, maskView, latest, latestOrder, b), bone.Latest, latestLive, latestParent)
+                                : current;
+                            var beforePose = frames.Count > 1
+                                ? Inertial.Outgoing(Evaluation.Bone(ref blob, clipView, maskView, before, beforeOrder, b), bone.Before, beforeLive, beforeParent)
+                                : latestPose;
                             latestLinear[b] = math.mul(latestParent, PoseAlgebra.Linear(latestPose));
                             beforeLinear[b] = math.mul(beforeParent, PoseAlgebra.Linear(beforePose));
                             if (begins)

@@ -33,7 +33,7 @@ namespace SA.Editor
             return "";
         }
 
-        sealed class SliceEntry
+        internal sealed class SliceEntry
         {
             public string RigPath;
             public string RigName;
@@ -65,7 +65,7 @@ namespace SA.Editor
             return Extract(entries);
         }
 
-        static int Extract(List<SliceEntry> entries)
+        internal static int Extract(List<SliceEntry> entries)
         {
             var scene = EditorSceneManager.GetActiveScene();
             var wasDirty = scene.isDirty;
@@ -75,6 +75,8 @@ namespace SA.Editor
                 return 0;
             }
             var rigs = GroupByRig(entries);
+            if (!UniqueOutputPaths(rigs))
+                return 0;
             var root = ProjectRoot();
             var wrote = 0;
             var rigJson = new List<string>();
@@ -280,6 +282,25 @@ namespace SA.Editor
             return rigs;
         }
 
+        static bool UniqueOutputPaths(List<RigSlice> rigs)
+        {
+            var paths = new Dictionary<string, (RigSlice Rig, AnimationClip Clip)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rig in rigs)
+                foreach (var clip in rig.Clips)
+                {
+                    var path = OutputPath(rig.RigName, clip.name);
+                    if (paths.TryGetValue(path, out var previous))
+                    {
+                        Debug.LogError($"SA: '{AssetDatabase.GetAssetPath(previous.Clip)}' on '{previous.Rig.RigPath}' and '{AssetDatabase.GetAssetPath(clip)}' on '{rig.RigPath}' both write '{path}'. Rename one of the models or clips, or remove one from the selection.", clip);
+                        return false;
+                    }
+                    paths.Add(path, (rig, clip));
+                }
+            return true;
+        }
+
+        static string OutputPath(string rig, string clip) => Sanitize(rig) + "/" + Sanitize(clip) + ".json";
+
         internal static Avatar FindAvatar(string rigPath)
         {
             foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(rigPath))
@@ -413,7 +434,7 @@ namespace SA.Editor
                 json.Append(",\"rootQ\":[").Append(F(rootRotation.x)).Append(',').Append(F(rootRotation.y)).Append(',').Append(F(rootRotation.z)).Append(',').Append(F(rootRotation.w)).Append("]}");
             }
             json.Append("]}");
-            var relative = Sanitize(rig.RigName) + "/" + Sanitize(clip.name) + ".json";
+            var relative = OutputPath(rig.RigName, clip.name);
             var path = Path.Combine(root, "Temp/sa/c08", relative);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllText(path, json.ToString());
@@ -450,7 +471,7 @@ namespace SA.Editor
         {
             foreach (var bad in Path.GetInvalidFileNameChars())
                 name = name.Replace(bad, '_');
-            return name;
+            return name.Length == 0 || name == "." || name == ".." ? "_" : name;
         }
 
         static string Quote(string text)

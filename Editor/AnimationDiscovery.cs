@@ -56,10 +56,20 @@ namespace SA.Editor
             foreach (var motion in rig.GetComponents<IMotionClips>())
                 motion.CollectClips(referenced);
             foreach (var source in rig.GetComponents<IRigClipSource>())
-                source.CollectClips(referenced);
+                if (source is not IMotionClips)
+                    source.CollectClips(referenced);
             foreach (var clip in referenced)
                 Add(clip, result, names);
             return result;
+        }
+
+        internal static int MotionCount(RigAuthoring rig)
+        {
+            var count = 0;
+            foreach (var motion in rig.GetComponents<IMotionClips>())
+                if (motion is not IRigClipSource)
+                    count++;
+            return count;
         }
 
         public static HashSet<AnimationClip> FootIKClips(RigAuthoring rig)

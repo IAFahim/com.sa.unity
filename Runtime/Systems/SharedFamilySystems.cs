@@ -291,7 +291,6 @@ namespace SA
                 if (clips[clipFor[i]].Value.Value.Family != family)
                 {
                     WarnOnce("family" + entity.Index, "SA: timeline rig mixes clip families in one tick.");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -303,7 +302,6 @@ namespace SA
                 if (error != AnimationError.None)
                 {
                     WarnOnce("sample" + entity.Index, "SA: timeline clip sample failed (" + error + ").");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -314,7 +312,6 @@ namespace SA
             if (blend != AnimationError.None)
             {
                 WarnOnce("blend" + entity.Index, "SA: timeline blend failed (" + blend + ").");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             var destination = retargeted.GetSubArray(0, boneCount).AsSpan();
@@ -326,7 +323,6 @@ namespace SA
                 if (identity != AnimationError.None)
                 {
                     WarnOnce("identity" + entity.Index, "SA: timeline identity retarget failed (" + identity + ").");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -338,7 +334,6 @@ namespace SA
                 if (remap != AnimationError.None)
                 {
                     WarnOnce("remap" + entity.Index, "SA: timeline retarget failed (" + remap + ").");
-                    EntityManager.SetComponentData(entity, clock);
                     return;
                 }
             }
@@ -364,7 +359,6 @@ namespace SA
             if (smooth != AnimationError.None)
             {
                 WarnOnce("smooth" + entity.Index, "SA: timeline smoothing failed (" + smooth + ").");
-                EntityManager.SetComponentData(entity, clock);
                 return;
             }
             for (var i = 0; i < active; i++)
