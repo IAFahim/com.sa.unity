@@ -209,6 +209,41 @@ namespace SA.Tests
         }
 
         [Test]
+        public void BlendGrowthKeepsMirroredIdentityAndStableRemovalPastThePortableLimit()
+        {
+            var states = States();
+            const int limit = SA.Animation.Playback.MaxStates;
+            for (var i = 0; i < limit; i++)
+                states.Add(new ClipState { Clip = new ClipId((ushort)i), Layer = 3, Synced = true, Phase = 0.75f, Fade = 1f });
+            var unrelated = new ClipState { Clip = new ClipId(31), Layer = 1, Fade = 1f };
+            states.Insert(1, unrelated);
+            var clips = new[] { new ClipId(0), ClipId.None, new ClipId(0), new ClipId(limit) };
+            var weights = new[] { 0.25f, 1f, 0.75f, 0.5f };
+            var options = PlayOptions.Default.WithLayer(3).WithMirror(true);
+
+            Playback.Blend(ref states, clips, weights, 0.5f, options);
+            Assert.AreEqual(limit + 3, states.Length);
+            Assert.IsFalse(states[0].Mirror);
+            Assert.AreEqual(-2f, states[0].FadeRate);
+            Assert.AreEqual(1f, states[limit + 1].Weight);
+            Assert.IsTrue(states[limit + 1].Mirror);
+            var warmedCapacity = states.Capacity;
+            Playback.Blend(ref states, clips, weights, 0.5f, options);
+            Assert.AreEqual(warmedCapacity, states.Capacity);
+            Assert.AreEqual(limit + 3, states.Length);
+            Playback.Step(ref states, default, 0.5f);
+
+            Assert.AreEqual(3, states.Length);
+            Assert.AreEqual(unrelated, states[0]);
+            Assert.AreEqual(0, states[1].Clip.Index);
+            Assert.AreEqual(limit, states[2].Clip.Index);
+            Assert.AreEqual(0.75f, states[1].Phase);
+            Assert.AreEqual(0.75f, states[2].Phase);
+            Assert.AreEqual(1f, states[1].Weight);
+            Assert.AreEqual(0.5f, states[2].Weight);
+        }
+
+        [Test]
         public void EvaluationIgnoresStateOrder()
         {
             var a = States();

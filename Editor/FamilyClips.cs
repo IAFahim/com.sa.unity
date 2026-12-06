@@ -726,13 +726,13 @@ namespace SA.Editor
                     }
                     frame[1] = new Pose { Position = placed.Position, Rotation = placed.Rotation, Scale = Float3.One };
                 }
-                var apply = RetargetTable.Apply(plan.family, plan.binding, plan.canonicalParents, frame, plan.rows, canonicalModel, targetModel, targetFrame);
+                var apply = RetargetTable.ApplyWithTranslations(plan.family, plan.binding, plan.canonicalParents, frame,
+                    plan.canonicalReference, plan.rows, canonicalModel, targetModel, targetFrame);
                 if (apply != AnimationError.None)
                 {
                     error = "retarget apply failed at frame " + f + " (" + apply + ").";
                     return false;
                 }
-                CanonicalTranslation.Apply(plan.rows, plan.binding, plan.canonicalParents, frame, plan.canonicalReference, canonicalModel, targetModel, targetFrame);
                 Array.Copy(targetFrame, 0, output, f * count, count);
             }
             targetLocals = output;

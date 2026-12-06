@@ -316,8 +316,8 @@ namespace SA
             }
             else
             {
-                var remap = RetargetTable.Apply(family, state.Binding,
-                    canonicalParents.AsSpan(), blended.AsSpan(), state.Rows,
+                var remap = RetargetTable.ApplyWithTranslations(family, state.Binding,
+                    canonicalParents.AsSpan(), blended.AsSpan(), familyReference.AsSpan(), state.Rows,
                     canonicalModel.AsSpan(), targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
                 if (remap != AnimationError.None)
                 {
@@ -325,8 +325,6 @@ namespace SA
                     EntityManager.SetComponentData(entity, clock);
                     return;
                 }
-                CanonicalTranslation.Apply(state.Rows, state.Binding, canonicalParents.AsSpan(), blended.AsSpan(), familyReference.AsSpan(),
-                    canonicalModel.AsSpan(), targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
             }
             if (!SameMembers(ordered.Slice(0, active), state, active))
                 clock.Continuity++;

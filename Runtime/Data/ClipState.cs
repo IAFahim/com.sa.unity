@@ -1,4 +1,5 @@
 using Unity.Entities;
+using PortableClipState = SA.Animation.ClipState;
 
 namespace SA
 {
@@ -42,6 +43,42 @@ namespace SA
         public float Weight;
         public float Fade;
         public float FadeRate;
+    }
+
+    readonly struct ClipStateAccess : SA.Animation.IPlaybackState<ClipState>
+    {
+        public PortableClipState Read(in ClipState entry) => new PortableClipState
+        {
+            Clip = new SA.Animation.ClipIndex(entry.Clip.Index),
+            Layer = entry.Layer,
+            Mode = (SA.Animation.ClipMode)entry.Mode,
+            Mask = new SA.Animation.MaskIndex(entry.Mask.Index),
+            Wrap = (SA.Animation.Wrap)entry.Wrap,
+            Synced = entry.Synced ? (byte)1 : (byte)0,
+            Phase = entry.Phase,
+            Speed = entry.Speed,
+            Weight = entry.Weight,
+            Fade = entry.Fade,
+            FadeRate = entry.FadeRate
+        };
+
+        public bool Mirrored(in ClipState entry) => entry.Mirror;
+
+        public void Write(ref ClipState entry, in PortableClipState state, bool mirrored)
+        {
+            entry.Clip = new ClipId(state.Clip.Value);
+            entry.Layer = state.Layer;
+            entry.Mode = (ClipMode)state.Mode;
+            entry.Mask = new MaskId(state.Mask.Value);
+            entry.Wrap = (Wrap)state.Wrap;
+            entry.Synced = state.Synced != 0;
+            entry.Mirror = mirrored;
+            entry.Phase = state.Phase;
+            entry.Speed = state.Speed;
+            entry.Weight = state.Weight;
+            entry.Fade = state.Fade;
+            entry.FadeRate = state.FadeRate;
+        }
     }
 
     public readonly struct PlayOptions

@@ -2,6 +2,8 @@ using System;
 using SA.Motion.Inertialization;
 using Unity.Entities;
 using Unity.Mathematics;
+using PortableTransition = SA.Animation.TransitionPlayback;
+using PortableIntent = SA.Animation.TransitionIntent;
 
 namespace SA
 {
@@ -9,16 +11,9 @@ namespace SA
     {
         public static RequestDecision PlaySynced(ref DynamicBuffer<ClipState> states, ref DynamicBuffer<TransitionIntent> intents, uint key, ClipId clip, float seconds, in PlayOptions options)
         {
-            var phase = 0f;
-            var weight = -1f;
-            foreach (var state in states)
-                if (state.Layer == options.Layer && state.Wrap == Wrap.Loop && state.Weight * state.Fade > weight)
-                {
-                    phase = state.Phase;
-                    weight = state.Weight * state.Fade;
-                }
+            var phase = PortableTransition.DominantLoopPhase<ClipState, ClipStateAccess>(states.AsNativeArray().AsReadOnlySpan(), options.Layer);
             var decision = Play(ref states, ref intents, key, clip, seconds, options);
-            if (decision == RequestDecision.Start && !options.Restart && options.Wrap == Wrap.Loop)
+            if (PortableTransition.CarriesPhase(decision, Playback.ToPortable(options)))
             {
                 var index = Playback.Find(states, options.Layer, clip);
                 if (index >= 0)
@@ -68,18 +63,20 @@ namespace SA
         }
 
         static PlayOptions Started(RequestDecision decision, in PlayOptions options) =>
-            decision == RequestDecision.Start ? options.WithRestart(true) : options;
+            options.WithRestart(PortableTransition.Restarts(decision, options.Restart));
 
         static RequestDecision Decide(ref DynamicBuffer<TransitionIntent> intents, uint key, ReadOnlySpan<ClipId> clips, float seconds, in PlayOptions options)
         {
             var index = Find(intents, options.Layer);
             var intent = index >= 0 ? intents[index] : new TransitionIntent { Layer = options.Layer };
-            var decision = TransitionRequests.Decide(intent.Request, key, Inertial.Membership(clips, options), options.Restart, out var next);
+            var request = new PortableIntent { Request = intent.Request };
+            var decision = PortableTransition.Request(ref request, key, Inertial.Membership(clips, options),
+                math.max(0f, Playback.Finite(seconds)), options.Restart);
             if (decision != RequestDecision.Start)
                 return decision;
-            intent.Request = next;
+            intent.Request = request.Request;
             intent.Mask = options.Mask;
-            intent.Seconds = math.max(0f, Playback.Finite(seconds));
+            intent.Seconds = request.Seconds;
             intent.Pending = true;
             Store(ref intents, index, intent);
             return decision;

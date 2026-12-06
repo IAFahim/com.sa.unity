@@ -47,8 +47,8 @@ namespace SA
                 return destination;
             }
             bone.Elapsed = math.min(bone.Elapsed + deltaTime, length);
-            var output = ToBone(PoseTransition.Apply(ref bone.Offset, target, bone.Elapsed));
-            output.Position = destination.Position + IntoParent(parentNow, math.mul(Frame(bone.Frame), output.Position - destination.Position));
+            var output = ToBone(FramedPoseTransition.Apply(ref bone.Offset, target, bone.Elapsed,
+                Conversions.ToMotion(bone.Frame), Conversions.ToMotion(parentNow)));
             bone.History.Capture(ToMotion(output), deltaTime);
             return output;
         }
@@ -62,8 +62,7 @@ namespace SA
                 return false;
             }
             bone.Elapsed = math.min(bone.Elapsed + deltaTime, length);
-            bone.Added = ToBone(PoseTransition.Apply(ref bone.Offset, MotionPose.Identity, bone.Elapsed));
-            bone.Added.Position = math.mul(Frame(bone.Frame), bone.Added.Position);
+            bone.Added = ToBone(FramedPoseTransition.RigOffset(ref bone.Offset, bone.Elapsed, Conversions.ToMotion(bone.Frame)));
             return bone.Elapsed < length;
         }
 
@@ -76,7 +75,8 @@ namespace SA
             if (!offsetLive)
                 return pose;
             var turned = PoseAlgebra.Offset(pose, new BonePose { Position = float3.zero, Rotation = offset.Rotation, Scale = offset.Scale });
-            turned.Position = pose.Position + IntoParent(parent, offset.Position);
+            turned.Position = pose.Position + Conversions.ToUnity(FramedPoseTransition.ToParent(
+                Conversions.ToMotion(parent), Conversions.ToMotion(offset.Position)));
             return turned;
         }
 
@@ -84,17 +84,6 @@ namespace SA
         {
             var current = bone.History.Current;
             return bone.History.Count > 0 && current.Rotation.IsValidRotation ? PoseAlgebra.Linear(ToBone(current)) : PoseAlgebra.Linear(fallback);
-        }
-
-        static float3x3 Frame(in float3x3 frame) =>
-            math.all(frame.c0 == 0f) && math.all(frame.c1 == 0f) && math.all(frame.c2 == 0f) ? float3x3.identity : frame;
-
-        static float3 IntoParent(in float3x3 parent, float3 rigOffset)
-        {
-            if (!(math.abs(math.determinant(parent)) > 1e-12f))
-                return rigOffset;
-            var local = math.mul(math.inverse(parent), rigOffset);
-            return math.all(math.isfinite(local)) ? local : rigOffset;
         }
 
         public static bool AnyPending(ReadOnlySpan<TransitionIntent> intents)
@@ -139,13 +128,9 @@ namespace SA
 
         public static uint Membership(ReadOnlySpan<ClipId> clips, in PlayOptions options)
         {
-            var hash = 2166136261u;
-            hash = (hash ^ options.Layer) * 16777619u;
-            hash = (hash ^ (uint)options.Mode) * 16777619u;
-            hash = (hash ^ options.Mask.Index) * 16777619u;
-            hash = (hash ^ (options.Mirror ? 1u : 0u)) * 16777619u;
+            var hash = SA.Animation.TransitionPlayback.BeginMembership(Playback.ToPortable(options), true, options.Mirror);
             for (var i = 0; i < clips.Length; i++)
-                hash = (hash ^ clips[i].Index) * 16777619u;
+                hash = SA.Animation.TransitionPlayback.AddClip(hash, new SA.Animation.ClipIndex(clips[i].Index));
             return hash;
         }
     }
