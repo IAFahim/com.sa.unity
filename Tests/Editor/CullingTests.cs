@@ -333,6 +333,23 @@ namespace SA.Tests
                     Assert.LessOrEqual(math.cmax(math.abs(committed[i][column] - restored[i][column])), 1e-5f);
         }
 
+        [Test]
+        public void BonesMovedBeforeAnyClipPlaysReachThePalette()
+        {
+            TestRigs.RequireGpu();
+            using var scene = SharedFamilyPaletteTests.Scene(true, false);
+            var manager = scene.Stage.World.EntityManager;
+            var rig = scene.Stage.Rigs[0];
+            manager.GetBuffer<SharedContribution>(rig).Clear();
+            scene.Frame(0f);
+            scene.Frame(1f / 60f);
+            var resting = Uploaded(scene, 0);
+            var bone = manager.GetBuffer<BoneEntity>(rig, true)[2].Value;
+            manager.SetComponentData(bone, LocalTransform.FromPosition(new float3(5f, 0f, 0f)));
+            scene.Frame(1f / 60f);
+            Assert.IsFalse(Same(resting, Uploaded(scene, 0)), "a bone moved by IK or code shows before any clip plays");
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void PresentationUsesTheCullingDecisionThatProducedThePose(bool hasBones)

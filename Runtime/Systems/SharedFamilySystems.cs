@@ -1052,7 +1052,7 @@ namespace SA
                 for (var b = 0; b < rigCount; b++)
                     parents[b] = rig.Bones[b].Parent;
                 var committed = state.Frame.Initialized != 0;
-                var entities = committed && !culled && Retargets.HasComponent(skin.Rig) && ReadBoneTransforms(skin.Rig, localPose);
+                var entities = !culled && Retargets.HasComponent(skin.Rig) && ReadBoneTransforms(skin.Rig, localPose);
                 if (!entities && (!committed || !ReadCommitted(skin.Rig, localPose)))
                     Rest(ref rig, localPose);
                 Span<Affine> palette = stackalloc Affine[boneCount];
