@@ -151,16 +151,19 @@ namespace SA.Tests
             }
         }
 
-        [Test]
-        public void CanonicalExtractionRejectsCollisionBeforeWritingTheManifest()
+        [TestCase("Idle", "Idle")]
+        [TestCase("Idle", "idle")]
+        [TestCase("Caf\u00e9", "Cafe\u0301")]
+        [TestCase("Caf\u00e9", "CAFE\u0301")]
+        public void CanonicalExtractionRejectsCollisionBeforeWritingTheManifest(string firstName, string secondName)
         {
-            var first = new AnimationClip { name = "Idle" };
-            var second = new AnimationClip { name = "Idle" };
+            var first = new AnimationClip { name = firstName };
+            var second = new AnimationClip { name = secondName };
             created.Add(first);
             created.Add(second);
             var path = Path.GetFullPath(Path.Combine(Application.dataPath, "../Temp/sa/c08/_manifest.json"));
             var before = File.Exists(path) ? File.ReadAllBytes(path) : null;
-            UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new Regex("both write 'Collision/Idle.json'"));
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new Regex(Regex.Escape($"both write 'Collision/{secondName}.json'")));
             Assert.AreEqual(0, CanonicalBakeExtract.Extract(new List<CanonicalBakeExtract.SliceEntry>
             {
                 new CanonicalBakeExtract.SliceEntry { RigPath = "Assets/TestCollision.fbx", RigName = "Collision", Clip = first },
@@ -423,7 +426,7 @@ namespace SA.Tests
                 var record = pipeline.Registry.Rigs[rig.Value.Id];
                 var motions = new NativeList<GpuMotion>(Allocator.Temp);
                 System.Span<int> order = stackalloc int[states.Length];
-                Evaluation.OrderByLayer(TestRigs.View(states), order);
+                LayerOrder.Of(TestRigs.View(states), order);
                 foreach (var i in order)
                     if (Evaluation.Contributes(ref rig.Value, rig.Clips, rig.Masks, states[i]))
                         motions.Add(GpuFrame.Motion(ref rig.Clips[states[i].Clip.Index].Value.Value, states[i], pipeline.Registry.ClipSamples[rig.Clips[states[i].Clip.Index].Value.Value.Id], pipeline.Registry.MaskBases[rig.Masks[states[i].Mask.Index].Value.Value.Id], Evaluation.Mirrored(rig.Clips, states[i])));

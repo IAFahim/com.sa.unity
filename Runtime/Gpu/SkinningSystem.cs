@@ -393,7 +393,7 @@ namespace SA
                 var assets = clips.AsNativeArray().AsReadOnlySpan();
                 var maskAssets = masks.AsNativeArray().AsReadOnlySpan();
                 System.Span<int> order = stackalloc int[states.Length];
-                Evaluation.OrderByLayer(states, order);
+                LayerOrder.Of(states, order);
                 foreach (var i in order)
                     FillMotion(ref rig, states[i], assets, maskAssets, ref at);
             }

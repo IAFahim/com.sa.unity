@@ -72,6 +72,7 @@ namespace SA
         readonly HashSet<string> warned = new HashSet<string>();
 
         NativeArray<Pose> decoded;
+        NativeArray<int> blendOrder;
         NativeArray<Pose> blended;
         NativeArray<Pose> retargeted;
         NativeArray<RigidPose> canonicalModel;
@@ -94,6 +95,7 @@ namespace SA
                 ComponentType.ReadOnly<BoneEntity>(),
                 ComponentType.Exclude<ShapeDriven>());
             decoded = new NativeArray<Pose>(SharedFamilyControl.MaxContributions * CanonicalBones, Allocator.Persistent);
+            blendOrder = new NativeArray<int>(SharedFamilyControl.MaxContributions, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
             blended = new NativeArray<Pose>(CanonicalBones, Allocator.Persistent);
             retargeted = new NativeArray<Pose>(MaxRigBones, Allocator.Persistent);
             canonicalModel = new NativeArray<RigidPose>(CanonicalBones, Allocator.Persistent);
@@ -109,6 +111,7 @@ namespace SA
         protected override void OnDestroy()
         {
             decoded.Dispose();
+            blendOrder.Dispose();
             blended.Dispose();
             retargeted.Dispose();
             canonicalModel.Dispose();
@@ -308,7 +311,7 @@ namespace SA
             var blend = CanonicalBlend.Evaluate(
                 ordered.Slice(0, active), layers.Slice(0, layerCount), decoded.GetSubArray(0, active * CanonicalBones).AsSpan(),
                 emptyPose.AsSpan(), emptyMask.AsSpan(),
-                familyReference.AsSpan(), blended.AsSpan());
+                familyReference.AsSpan(), blended.AsSpan(), blendOrder.AsSpan());
             if (blend != AnimationError.None)
             {
                 WarnOnce("blend" + entity.Index, "SA: timeline blend failed (" + blend + ").");

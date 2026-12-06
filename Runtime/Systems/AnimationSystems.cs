@@ -122,7 +122,7 @@ namespace SA
                 ref var blob = ref rig.Value.Value;
                 var view = states.AsNativeArray().AsReadOnlySpan();
                 Span<int> order = stackalloc int[view.Length];
-                Evaluation.OrderByLayer(view, order);
+                LayerOrder.Of(view, order);
                 var count = math.min(bones.Length, blob.Bones.Length);
                 for (var b = 0; b < count; b++)
                 {
@@ -154,7 +154,7 @@ namespace SA
                 ref var blob = ref rig.Value.Value;
                 var view = states.AsNativeArray().AsReadOnlySpan();
                 Span<int> order = stackalloc int[view.Length];
-                Evaluation.OrderByLayer(view, order);
+                LayerOrder.Of(view, order);
                 var maskView = masks.AsNativeArray().AsReadOnlySpan();
                 var pending = intents.AsNativeArray().AsReadOnlySpan();
                 var delta = math.abs(DeltaTime * scale.Value);
@@ -239,11 +239,11 @@ namespace SA
                     Span<int> beforeOrder = stackalloc int[beginning && frames.Count > 1 ? before.Length : 0];
                     if (beginning)
                     {
-                        Evaluation.OrderByLayer(view, currentOrder);
+                        LayerOrder.Of(view, currentOrder);
                         if (frames.Count > 0)
-                            Evaluation.OrderByLayer(latest, latestOrder);
+                            LayerOrder.Of(latest, latestOrder);
                         if (frames.Count > 1)
-                            Evaluation.OrderByLayer(before, beforeOrder);
+                            LayerOrder.Of(before, beforeOrder);
                     }
                     var latestLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
                     var beforeLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);

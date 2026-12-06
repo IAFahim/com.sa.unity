@@ -289,12 +289,13 @@ namespace SA.Editor
                 foreach (var clip in rig.Clips)
                 {
                     var path = OutputPath(rig.RigName, clip.name);
-                    if (paths.TryGetValue(path, out var previous))
+                    var key = path.Normalize(NormalizationForm.FormC);
+                    if (paths.TryGetValue(key, out var previous))
                     {
                         Debug.LogError($"SA: '{AssetDatabase.GetAssetPath(previous.Clip)}' on '{previous.Rig.RigPath}' and '{AssetDatabase.GetAssetPath(clip)}' on '{rig.RigPath}' both write '{path}'. Rename one of the models or clips, or remove one from the selection.", clip);
                         return false;
                     }
-                    paths.Add(path, (rig, clip));
+                    paths.Add(key, (rig, clip));
                 }
             return true;
         }

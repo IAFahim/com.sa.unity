@@ -1,3 +1,11 @@
+0.3.9
+-----
+
+- Requires SA Motion Unity Bridge 0.1.1 and forwards the rig clip-source interface from the bridge for Timeline and Reactions.
+- Keeps override rotation alignment deterministic across CPU and compute, and keeps synchronized playback smooth when a reverse clip fades in.
+- Fixes GPU buffer growth and pose-slot reuse, mirrored scale, and masked or interrupted transitions.
+- Improves character setup, skin conversion, clip discovery and bake budgeting. Animation Library extraction rejects case and Unicode-equivalent output paths before writing files.
+
 0.3.8
 -----
 

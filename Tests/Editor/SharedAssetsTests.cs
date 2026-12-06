@@ -1,15 +1,20 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using NUnit.Framework;
 using SA.Editor;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Entities.Serialization;
+using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
 using Hash128 = Unity.Entities.Hash128;
 using Object = UnityEngine.Object;
+using Portable = SA.Animation;
+using PortablePose = SA.Motion.Numerics.Pose;
 
 namespace SA.Tests
 {
@@ -475,6 +480,106 @@ namespace SA.Tests
             var reorderedGpu = new float4x4[1];
             system.PoseBuffer.GetData(reorderedGpu, 0, system.PoseBase(entity), 1);
             Assert.AreEqual(originalGpu[0], reorderedGpu[0]);
+        }
+
+        [TestCase(0.4001f, 0.3999f, 36.1701f)]
+        [TestCase(0.4f, 0.4f, 36.1484f)]
+        [TestCase(0.3999f, 0.4001f, -36.1701f)]
+        public void OverrideRotationCrossoverMatchesGpu(float first, float second, float degrees)
+        {
+            TestRigs.RequireGpu();
+            using var rig = TestRigs.Build();
+            using var third = TestRigs.Build(5);
+            using var world = new World("SA.OverrideCrossover");
+            var manager = world.EntityManager;
+            var entity = manager.CreateEntity(typeof(Rig), typeof(PoseSlot), typeof(Unity.Transforms.LocalToWorld), typeof(ClipState));
+            manager.SetComponentData(entity, new Rig { Value = rig.Skeleton });
+            rig.Attach(manager, entity);
+            manager.GetBuffer<ClipAsset>(entity).Add(third.Clips[0]);
+            manager.CreateEntity(typeof(Skin), typeof(SkinBinding));
+            var system = world.GetOrCreateSystemManaged<SkinningSystem>();
+            var clips = new[] { rig.Clips[0], rig.Clips[1], third.Clips[0] };
+            var rotations = new[] { quaternion.RotateZ(math.radians(80f)), quaternion.RotateZ(math.radians(-80f)), new quaternion(0f, 0f, 1f, 0f) };
+            for (var i = 0; i < clips.Length; i++)
+            {
+                ref var clip = ref clips[i].Value.Value;
+                clip.Samples[0] = BonePose.Identity;
+                clip.Samples[0].Rotation = rotations[i];
+            }
+
+            var states = manager.GetBuffer<ClipState>(entity);
+            states.Add(new ClipState { Clip = new ClipId(0), Weight = first, Fade = 1f });
+            states.Add(new ClipState { Clip = new ClipId(1), Weight = second, Fade = 1f });
+            states.Add(new ClipState { Clip = new ClipId(2), Weight = 0.2f, Fade = 1f });
+            var cpu = Evaluation.Bone(ref rig.Value, clips, rig.Masks, TestRigs.View(states), 0);
+            var angle = math.degrees(2f * math.atan2(cpu.Rotation.value.z, cpu.Rotation.value.w));
+            Assert.AreEqual(degrees, angle, 0.001f);
+            system.Update();
+            var gpu = new float4x4[1];
+            system.PoseBuffer.GetData(gpu, 0, system.PoseBase(entity), 1);
+            AssertMatrix(PoseAlgebra.Affine(cpu), gpu[0]);
+
+            states = manager.GetBuffer<ClipState>(entity);
+            (states[0], states[2]) = (states[2], states[0]);
+            var reordered = Evaluation.Bone(ref rig.Value, clips, rig.Masks, TestRigs.View(states), 0);
+            Assert.AreEqual(math.asuint(cpu.Rotation.value), math.asuint(reordered.Rotation.value));
+            system.Update();
+            var reorderedGpu = new float4x4[1];
+            system.PoseBuffer.GetData(reorderedGpu, 0, system.PoseBase(entity), 1);
+            Assert.AreEqual(gpu[0], reorderedGpu[0]);
+        }
+
+        [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict)]
+        struct CanonicalBlendJob : IJob
+        {
+            [ReadOnly] public NativeArray<Portable.ClipContribution> Contributions;
+            [ReadOnly] public NativeArray<Portable.LayerInput> Layers;
+            [ReadOnly] public NativeArray<PortablePose> Decoded;
+            [ReadOnly] public NativeArray<PortablePose> Reference;
+            public NativeArray<int> Order;
+            public NativeArray<PortablePose> Output;
+            public NativeArray<Portable.AnimationError> Result;
+
+            public void Execute() => Result[0] = Portable.CanonicalBlend.Evaluate(
+                Contributions.AsReadOnlySpan(), Layers.AsReadOnlySpan(), Decoded.AsReadOnlySpan(), default, default,
+                Reference.AsReadOnlySpan(), Output.AsSpan(), Order.AsSpan());
+        }
+
+        [Test]
+        public void LargeCanonicalBlendWithNativeScratchMatchesManagedBits()
+        {
+            if (!BurstCompiler.IsEnabled)
+                Assert.Ignore("Burst compilation is disabled.");
+            const int count = 128, bones = 256;
+            using var contributions = new NativeArray<Portable.ClipContribution>(count, Allocator.TempJob);
+            using var layers = new NativeArray<Portable.LayerInput>(1, Allocator.TempJob);
+            using var decoded = new NativeArray<PortablePose>(count * bones, Allocator.TempJob);
+            using var reference = new NativeArray<PortablePose>(bones, Allocator.TempJob);
+            using var order = new NativeArray<int>(count, Allocator.TempJob);
+            using var output = new NativeArray<PortablePose>(bones, Allocator.TempJob);
+            using var result = new NativeArray<Portable.AnimationError>(1, Allocator.TempJob);
+            layers.AsSpan()[0] = new Portable.LayerInput(0, Portable.ClipMode.Override, 0, count);
+            reference.AsSpan().Fill(PortablePose.Identity);
+            var members = contributions.AsSpan();
+            var samples = decoded.AsSpan();
+            for (var i = 0; i < count; i++)
+            {
+                members[i] = new Portable.ClipContribution(new Portable.ClipHandle((uint)(count - i), 1), 0, .125f);
+                for (var bone = 0; bone < bones; bone++)
+                {
+                    var pose = PortablePose.Identity;
+                    pose.Position.X = (i + bone) * .03125f;
+                    samples[i * bones + bone] = pose;
+                }
+            }
+            var expected = new PortablePose[bones];
+            Assert.AreEqual(Portable.AnimationError.None, Portable.CanonicalBlend.Evaluate(
+                contributions.AsReadOnlySpan(), layers.AsReadOnlySpan(), decoded.AsReadOnlySpan(), default, default,
+                reference.AsReadOnlySpan(), expected, order.AsSpan()));
+            new CanonicalBlendJob { Contributions = contributions, Layers = layers, Decoded = decoded, Reference = reference,
+                Order = order, Output = output, Result = result }.Run();
+            Assert.AreEqual(Portable.AnimationError.None, result[0]);
+            Assert.IsTrue(MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(output.AsSpan())));
         }
 
         static void AssertSystemSkin(EntityManager manager, SkinningSystem system, Entity entity, Entity skin)

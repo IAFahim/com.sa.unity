@@ -66,6 +66,8 @@ The algebra
 
 Layers compose in ascending order. Per bone, override states of a layer form a weighted mean that is lerped over the pose below by `min(1, total weight)`. Additive states add `Delta(sample, reference)`, where the reference is the clip's first frame. `Evaluation.Bone` is the whole rule; the compute kernel mirrors it line for line.
 
+For override rotations, the clip with the greatest effective weight (including fade and bone mask) anchors the quaternion hemisphere. The lowest clip index wins ties. Portable CPU, Unity CPU and compute use the same rule. Rotations spread over more than half a turn have no well-defined mean, so the pose can jump when the anchor changes.
+
 Engines
 -------
 
