@@ -1,0 +1,573 @@
+using System;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Entities;
+using Unity.Mathematics;
+using Unity.Transforms;
+using SA.Animation;
+using SA.Motion.Inertialization;
+using SA.Motion.Mechanics;
+using SA.Motion.Numerics;
+using SA.Motion.Unity;
+using SA.Shape;
+
+namespace SA.Shape.Unity
+{
+    [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
+    internal unsafe struct ShapeRigJob : IJobChunk
+    {
+        const int CanonicalBones = ShapeTimelineSystem.CanonicalBones;
+        const int MaxRigBones = ShapeTimelineSystem.MaxRigBones;
+        const int BoneCountFault = ShapeTimelineSystem.BoneCountFault;
+        const int DefinitionFault = ShapeTimelineSystem.DefinitionFault;
+        const int ChannelFault = ShapeTimelineSystem.ChannelFault;
+        const int RowsFault = ShapeTimelineSystem.RowsFault;
+        const int StepFault = ShapeTimelineSystem.StepFault;
+        const int PhysicalFault = ShapeTimelineSystem.PhysicalFault;
+        const int GeometryFault = ShapeTimelineSystem.GeometryFault;
+        const int MorphFault = ShapeTimelineSystem.MorphFault;
+        const int BoneEntityFault = ShapeTimelineSystem.BoneEntityFault;
+        const int FamilyFault = ShapeTimelineSystem.FamilyFault;
+        const int SampleFault = ShapeTimelineSystem.SampleFault;
+        const int BlendFault = ShapeTimelineSystem.BlendFault;
+        const int RemapFault = ShapeTimelineSystem.RemapFault;
+        const int SmoothFault = ShapeTimelineSystem.SmoothFault;
+        public float DeltaTime;
+        public uint Stamp;
+        [ReadOnly] public EntityTypeHandle EntityType;
+        [ReadOnly] public ComponentTypeHandle<Rig> RigType;
+        [ReadOnly] public ComponentTypeHandle<SharedTableRef> TableType;
+        [ReadOnly] public BufferTypeHandle<SharedClipAsset> ClipType;
+        [ReadOnly] public BufferTypeHandle<SharedClipLayoutRef> LayoutType;
+        public BufferTypeHandle<SharedContribution> ContributionType;
+        [ReadOnly] public BufferTypeHandle<BoneEntity> BoneType;
+        public ComponentTypeHandle<SharedClock> ClockType;
+        [ReadOnly] public ComponentTypeHandle<ShapeDefinitionRef> DefinitionType;
+        public BufferTypeHandle<ShapeChannelState> ChannelType;
+        public ComponentTypeHandle<ShapeState> ShapeStateType;
+        public ComponentTypeHandle<ShapePoseState> PoseStateType;
+        public BufferTypeHandle<ShapeBoneFrame> BoneFrameType;
+        public BufferTypeHandle<ShapeNeutralPose> NeutralType;
+        public BufferTypeHandle<ShapeDisplayedPose> DisplayedType;
+        public BufferTypeHandle<ShapeBoneOffset> OffsetType;
+        public BufferTypeHandle<ShapeScalar> ScalarType;
+        public BufferTypeHandle<ShapePreviousContribution> PreviousContributionType;
+        public BufferTypeHandle<ShapePreviousLayer> PreviousLayerType;
+        [ReadOnly] public NativeArray<Pose> FamilyReference;
+        [ReadOnly] public NativeArray<int> CanonicalParents;
+        [NativeDisableParallelForRestriction] public ComponentLookup<LocalTransform> Transforms;
+        [NativeDisableParallelForRestriction] public ComponentLookup<PostTransformMatrix> PostTransforms;
+        [NativeDisableParallelForRestriction] public ComponentLookup<ShapePhysical> Physicals;
+        [NativeDisableParallelForRestriction] public ComponentLookup<ShapeContactState> Contacts;
+        [NativeDisableParallelForRestriction] public BufferLookup<ShapeSkinDeformation> Deformations;
+        [NativeDisableParallelForRestriction] public BufferLookup<ShapeMorphWeight> MorphWeights;
+        public NativeQueue<SharedFault>.ParallelWriter Faults;
+
+        [BurstDiscard]
+        static void MarkManaged(ref byte native) => native = 0;
+
+        static ReadOnlySpan<T> View<T>(ref BlobArray<T> array) where T : unmanaged =>
+            new ReadOnlySpan<T>(array.GetUnsafePtr(), array.Length);
+
+        static void Clear<T>(DynamicBuffer<T> buffer, int length) where T : unmanaged, IBufferElementData
+        {
+            buffer.ResizeUninitialized(length);
+            UnsafeUtility.MemClear(buffer.GetUnsafePtr(), (long)length * UnsafeUtility.SizeOf<T>());
+        }
+
+        void Fault(Entity rig, int kind, int first, int second) =>
+            Faults.Enqueue(new SharedFault { Rig = rig, Kind = kind, First = first, Second = second });
+
+        public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+        {
+            var entities = chunk.GetNativeArray(EntityType);
+            var rigs = chunk.GetNativeArray(ref RigType);
+            var tables = chunk.GetNativeArray(ref TableType);
+            var clips = chunk.GetBufferAccessor(ref ClipType);
+            var layouts = chunk.GetBufferAccessor(ref LayoutType);
+            var contributions = chunk.GetBufferAccessor(ref ContributionType);
+            var bones = chunk.GetBufferAccessor(ref BoneType);
+            var clocks = chunk.GetNativeArray(ref ClockType);
+            var definitions = chunk.GetNativeArray(ref DefinitionType);
+            var channels = chunk.GetBufferAccessor(ref ChannelType);
+            var shapeStates = chunk.GetNativeArray(ref ShapeStateType);
+            var poseStates = chunk.GetNativeArray(ref PoseStateType);
+            var boneFrames = chunk.GetBufferAccessor(ref BoneFrameType);
+            var neutralPoses = chunk.GetBufferAccessor(ref NeutralType);
+            var displayedPoses = chunk.GetBufferAccessor(ref DisplayedType);
+            var boneOffsets = chunk.GetBufferAccessor(ref OffsetType);
+            var scalars = chunk.GetBufferAccessor(ref ScalarType);
+            var previousContributions = chunk.GetBufferAccessor(ref PreviousContributionType);
+            var previousLayers = chunk.GetBufferAccessor(ref PreviousLayerType);
+            for (var i = 0; i < chunk.Count; i++)
+            {
+                var clock = clocks[i];
+                var shapeState = shapeStates[i];
+                var poseState = poseStates[i];
+                var rigContributions = contributions[i];
+                var rigChannels = channels[i];
+                var rigBoneFrames = boneFrames[i];
+                var rigNeutral = neutralPoses[i];
+                var rigDisplayed = displayedPoses[i];
+                var rigOffsets = boneOffsets[i];
+                var rigScalars = scalars[i];
+                var rigPreviousContributions = previousContributions[i];
+                var rigPreviousLayers = previousLayers[i];
+                Evaluate(entities[i], rigs[i], tables[i], clips[i], layouts[i], ref rigContributions, bones[i], ref clock, definitions[i],
+                    ref rigChannels, ref shapeState, ref poseState, ref rigBoneFrames, ref rigNeutral, ref rigDisplayed, ref rigOffsets,
+                    ref rigScalars, ref rigPreviousContributions, ref rigPreviousLayers);
+                clocks[i] = clock;
+                shapeStates[i] = shapeState;
+                poseStates[i] = poseState;
+            }
+        }
+
+        void Evaluate(Entity entity, in Rig rigReference, in SharedTableRef table, in DynamicBuffer<SharedClipAsset> clips,
+            in DynamicBuffer<SharedClipLayoutRef> layouts, ref DynamicBuffer<SharedContribution> contributions, in DynamicBuffer<BoneEntity> bones,
+            ref SharedClock clockData, in ShapeDefinitionRef definitionReference, ref DynamicBuffer<ShapeChannelState> channels,
+            ref ShapeState shapeStateData, ref ShapePoseState state, ref DynamicBuffer<ShapeBoneFrame> boneFrames,
+            ref DynamicBuffer<ShapeNeutralPose> neutralPoses, ref DynamicBuffer<ShapeDisplayedPose> displayedPoses,
+            ref DynamicBuffer<ShapeBoneOffset> boneOffsets, ref DynamicBuffer<ShapeScalar> scalars,
+            ref DynamicBuffer<ShapePreviousContribution> previousContributions, ref DynamicBuffer<ShapePreviousLayer> previousLayers)
+        {
+            if (!rigReference.Value.IsCreated)
+                return;
+            ref var rig = ref rigReference.Value.Value;
+            var boneCount = rig.Bones.Length;
+            if (boneCount <= 0 || boneCount > MaxRigBones)
+            {
+                Fault(entity, BoneCountFault, boneCount, 0);
+                return;
+            }
+            var clock = clockData;
+            var advance = SharedFamilySystem.AdvanceClock(ref clock, DeltaTime, out var seek);
+            if (!table.Value.IsCreated)
+                return;
+            if (!definitionReference.Value.IsCreated)
+            {
+                Fault(entity, DefinitionFault, 0, 0);
+                return;
+            }
+            ref var definitionData = ref definitionReference.Value.Value;
+            var channelCount = definitionData.Channels.Length;
+            if (channelCount > ShapeParameters.MaxChannels)
+            {
+                Fault(entity, StepFault, (int)AnimationError.CapacityExceeded, 0);
+                return;
+            }
+            if (channels.Length != channelCount)
+            {
+                Fault(entity, ChannelFault, channels.Length, channelCount);
+                return;
+            }
+            if (state.BoneCount != boneCount || state.ChannelCount != channelCount)
+            {
+                state = default;
+                state.BoneCount = boneCount;
+                state.ChannelCount = channelCount;
+                Clear(boneFrames, boneCount);
+                Clear(neutralPoses, boneCount);
+                Clear(displayedPoses, boneCount);
+                Clear(boneOffsets, boneCount);
+                Clear(scalars, boneCount + channelCount);
+                Clear(previousContributions, SharedFamilyControl.MaxContributions);
+                Clear(previousLayers, SharedFamilyControl.MaxContributions);
+                for (var i = 0; i < channelCount; i++)
+                    scalars[boneCount + i] = new ShapeScalar { Value = channels[i].Value };
+            }
+            var scalarSpan = scalars.Reinterpret<float>().AsNativeArray().AsSpan();
+            var motionScales = scalarSpan.Slice(0, boneCount);
+            var committedValues = scalarSpan.Slice(boneCount, channelCount);
+            var offsets = boneOffsets.Reinterpret<Float3>().AsNativeArray().AsSpan();
+            if (state.HasGeometry != 0 && (state.BuiltDefinition != definitionData.Definition || state.BuiltTarget != definitionData.Target))
+            {
+                state.Frame = default;
+                state.HasGeometry = 0;
+                for (var i = 0; i < channelCount; i++)
+                    committedValues[i] = channels[i].Value;
+            }
+            if (state.Table != table.Source)
+            {
+                state.Table = table.Source;
+                state.Frame = default;
+                state.HasGeometry = 0;
+            }
+            ref var tableLayout = ref table.Value.Value;
+            var binding = tableLayout.Binding;
+            var rows = View(ref tableLayout.Rows);
+            if (rows.Length != boneCount)
+            {
+                Fault(entity, RowsFault, rows.Length, boneCount);
+                return;
+            }
+            var shapeState = shapeStateData;
+            var definitionChannels = View(ref definitionData.Channels);
+            Span<float> requestedValues = stackalloc float[channelCount];
+            Span<float> steppedValues = stackalloc float[channelCount];
+            Span<ShapeParameter> currentParameters = stackalloc ShapeParameter[channelCount];
+            Span<ShapeParameter> nextParameters = stackalloc ShapeParameter[channelCount];
+            for (var i = 0; i < channelCount; i++)
+            {
+                requestedValues[i] = channels[i].Requested;
+                currentParameters[i] = new ShapeParameter(channels[i].Value, channels[i].Velocity);
+            }
+            var stepError = ShapeParameters.Step(definitionChannels, requestedValues, currentParameters, advance, nextParameters);
+            if (stepError != AnimationError.None)
+            {
+                Fault(entity, StepFault, (int)stepError, 0);
+                return;
+            }
+            for (var i = 0; i < channelCount; i++)
+                steppedValues[i] = nextParameters[i].Value;
+            var shapeChanged = ShapeRevision.HasEffectiveChange(committedValues, steppedValues);
+            var candidate = shapeState.Revision + (shapeChanged ? 1UL : 0UL);
+            if (shapeChanged && Physicals.HasComponent(entity))
+            {
+                var physical = Physicals[entity];
+                if (physical.LivePhysical != 0)
+                {
+                    ShapePhysicalSync.RevertRequests(channels);
+                    physical.PendingRebuild = 0;
+                    physical.Diagnostic = ShapePhysicalSync.LivePhysicalRefusal;
+                    Physicals[entity] = physical;
+                    Fault(entity, PhysicalFault, 0, 0);
+                    return;
+                }
+            }
+            if (bones.Length < boneCount)
+            {
+                Fault(entity, BoneEntityFault, bones.Length, boneCount);
+                return;
+            }
+            if (!SharedFamilySystem.ActiveClipsAvailable(contributions, clips, layouts))
+            {
+                Fault(entity, ShapeTimelineSystem.InvalidClipFault, 0, 0);
+                return;
+            }
+            var publishGeometry = state.HasGeometry == 0 || shapeChanged;
+            var geometry = state.Geometry;
+            Span<Float3> evaluatedOffsets = stackalloc Float3[publishGeometry ? boneCount : 0];
+            Span<float> evaluatedScales = stackalloc float[publishGeometry ? boneCount : 0];
+            Span<Affine> deformations = stackalloc Affine[publishGeometry ? boneCount : 0];
+            Span<RigidPose> rigModels = stackalloc RigidPose[publishGeometry ? boneCount : 0];
+            if (publishGeometry)
+            {
+                var profile = new ShapeProfile(definitionData.Definition, definitionData.Target,
+                    definitionData.SupportA, definitionData.SupportB, definitionData.Grounding,
+                    definitionData.MinimumLength, definitionData.MaximumLength,
+                    definitionData.MinimumSkinScale, definitionData.MaximumSkinScale);
+                var definition = new ShapeDefinition(profile, definitionChannels, View(ref definitionData.Offsets),
+                    View(ref definitionData.Skin), View(ref definitionData.Frames));
+                Span<float> lengthScales = stackalloc float[boneCount];
+                Span<Float3> skinScales = stackalloc Float3[boneCount];
+                var workspace = new ShapeWorkspace(evaluatedOffsets, lengthScales, evaluatedScales,
+                    skinScales, deformations, rigModels);
+                var geometryError = ShapeRig.Evaluate(definition, binding, rows, steppedValues, candidate, workspace, out geometry);
+                if (geometryError != AnimationError.None)
+                {
+                    Fault(entity, GeometryFault, (int)geometryError, 0);
+                    return;
+                }
+            }
+            var poseOffsets = publishGeometry ? evaluatedOffsets : offsets;
+            var poseScales = publishGeometry ? evaluatedScales : motionScales;
+            Span<ClipContribution> ordered = stackalloc ClipContribution[SharedFamilyControl.MaxContributions];
+            Span<int> sources = stackalloc int[SharedFamilyControl.MaxContributions];
+            Span<double> samples = stackalloc double[SharedFamilyControl.MaxContributions];
+            var active = SharedFamilySystem.GatherContributions(contributions, layouts, clock, advance, seek, ordered, sources, samples);
+            ordered = ordered.Slice(0, active);
+            Span<LayerInput> layers = stackalloc LayerInput[SharedFamilyControl.MaxContributions];
+            layers = layers.Slice(0, LayerOrder.GroupShared(ordered, layers));
+            var family = active > 0 ? clips[(int)ordered[0].Clip.Slot].Value.Value.Family : binding.Family;
+            for (var i = 1; i < active; i++)
+            {
+                if (clips[(int)ordered[i].Clip.Slot].Value.Value.Family != family)
+                {
+                    Fault(entity, FamilyFault, 0, 0);
+                    return;
+                }
+            }
+            var reference = FamilyReference.AsReadOnlySpan();
+            var canonical = CanonicalParents.AsReadOnlySpan();
+            Span<Pose> decoded = stackalloc Pose[active * CanonicalBones];
+            for (var i = 0; i < active; i++)
+            {
+                ref var layout = ref layouts[(int)ordered[i].Clip.Slot].Value.Value;
+                var error = SegmentSampling.Sample(layout.Duration, layout.SampleCount, layout.Loop != 0, ordered[i].SampleSeconds,
+                    View(ref layout.Tracks), View(ref layout.Segments), View(ref layout.Blocks), View(ref layout.Bytes),
+                    reference, decoded.Slice(i * CanonicalBones, CanonicalBones));
+                if (error != AnimationError.None)
+                {
+                    Fault(entity, SampleFault, (int)error, 0);
+                    return;
+                }
+            }
+            Span<Pose> blended = stackalloc Pose[CanonicalBones];
+            Span<int> blendOrder = stackalloc int[SharedFamilyControl.MaxContributions];
+            var blend = CanonicalBlend.Evaluate(ordered, layers, decoded,
+                default, default, reference, blended, blendOrder);
+            if (blend != AnimationError.None)
+            {
+                Fault(entity, BlendFault, (int)blend, 0);
+                return;
+            }
+            Span<Pose> retargeted = stackalloc Pose[boneCount];
+            var destination = retargeted;
+            Span<RigidPose> canonicalModel = stackalloc RigidPose[CanonicalBones];
+            Span<RigidPose> targetModel = stackalloc RigidPose[boneCount];
+            var remap = family == binding.Target && boneCount == CanonicalBones
+                ? RetargetTable.ApplyReferenceGeometry(family, binding, geometry.Retarget, canonical, blended, rows, poseOffsets,
+                    canonicalModel, targetModel, destination)
+                : RetargetTable.ApplyGeometry(family, binding, geometry.Retarget, canonical, blended, rows, poseOffsets,
+                    canonicalModel, targetModel, destination);
+            if (remap != AnimationError.None)
+            {
+                Fault(entity, RemapFault, (int)remap, 0);
+                return;
+            }
+            var previous = previousContributions.Reinterpret<ClipContribution>().AsNativeArray().AsSpan();
+            var membershipChanged = !SharedFamilySystem.SameMembers(ordered, previous, state.Frame.Motion.ContributionCount);
+            if (membershipChanged)
+                clock.Continuity++;
+            var pausedChange = advance == 0f && (publishGeometry || membershipChanged);
+            if (advance == 0f && !seek && !pausedChange && state.Frame.Motion.Initialized != 0)
+            {
+                clockData = clock;
+                return;
+            }
+            if (seek || pausedChange)
+                clock.Tick++;
+            var frame = new AnimationFrame(clock.Tick, 0, clock.Continuity, clock.Seconds, advance, clock.Transition,
+                seek || pausedChange ? FrameMode.Seek : FrameMode.Advance, 0.1f);
+            Span<BoneFrameState> boneScratch = stackalloc BoneFrameState[boneCount];
+            Span<Pose> destinationScratch = stackalloc Pose[boneCount];
+            Span<Pose> neutralScratch = stackalloc Pose[boneCount];
+            Span<Pose> displayScratch = stackalloc Pose[boneCount];
+            Span<RigidPose> poseModels = stackalloc RigidPose[boneCount];
+            Span<PoseVelocity> zeroVelocity = stackalloc PoseVelocity[boneCount];
+            zeroVelocity.Clear();
+            var displayed = displayedPoses.Reinterpret<Pose>().AsNativeArray();
+            var workspacePose = new ShapePoseWorkspace(destinationScratch, neutralPoses.Reinterpret<Pose>().AsNativeArray().AsSpan(),
+                neutralScratch, displayed.AsSpan(), displayScratch, poseModels);
+            var smooth = ShapeTimelinePose.Evaluate(frame, ordered, layers, true, destination,
+                zeroVelocity, geometry, binding, rows, poseOffsets, poseScales,
+                ref state.Frame, boneFrames.Reinterpret<BoneFrameState>().AsNativeArray().AsSpan(), boneScratch,
+                previous, previousLayers.Reinterpret<LayerInput>().AsNativeArray().AsSpan(), workspacePose, out var action);
+            state.Active = active;
+            state.Action = action;
+            state.Smooth = smooth;
+            state.Stamp = Stamp;
+            state.Native = 1;
+            MarkManaged(ref state.Native);
+            if (smooth != AnimationError.None)
+            {
+                Fault(entity, SmoothFault, (int)smooth, 0);
+                return;
+            }
+            if (publishGeometry)
+            {
+                state.Geometry = geometry;
+                evaluatedOffsets.CopyTo(offsets);
+                evaluatedScales.CopyTo(motionScales);
+                state.HasGeometry = 1;
+                state.BuiltDefinition = definitionData.Definition;
+                state.BuiltTarget = definitionData.Target;
+                if (shapeChanged)
+                {
+                    for (var i = 0; i < channelCount; i++)
+                        committedValues[i] = steppedValues[i];
+                    shapeState.Revision = candidate;
+                }
+                if (Deformations.HasBuffer(entity))
+                {
+                    var published = Deformations[entity];
+                    if (published.Length != boneCount)
+                        published.ResizeUninitialized(boneCount);
+                    for (var b = 0; b < boneCount; b++)
+                        published[b] = new ShapeSkinDeformation { Value = deformations[b] };
+                }
+                var morphCount = definitionData.Morphs.Length;
+                if (morphCount > 0 && MorphWeights.HasBuffer(entity))
+                {
+                    using var weights = new NativeArray<float>(morphCount, Allocator.Temp);
+                    var weightBuffer = MorphWeights[entity];
+                    if (weightBuffer.Length != morphCount)
+                        weightBuffer.ResizeUninitialized(morphCount);
+                    if (ShapeMorphs.Evaluate(definitionChannels, steppedValues, View(ref definitionData.Morphs),
+                        View(ref definitionData.MorphEffects), weights.AsSpan()) == AnimationError.None)
+                    {
+                        for (var m = 0; m < morphCount; m++)
+                            weightBuffer[m] = new ShapeMorphWeight { Value = weights[m] };
+                    }
+                    else
+                    {
+                        Fault(entity, MorphFault, 0, 0);
+                    }
+                }
+                var supportA = definitionData.SupportA;
+                var supportB = definitionData.SupportB;
+                if (Contacts.HasComponent(entity) && (uint)supportA.Bone < (uint)boneCount && (uint)supportB.Bone < (uint)boneCount)
+                {
+                    ShapeContactUpload.MarkerPoint(rigModels[supportA.Bone], deformations[supportA.Bone], supportA.Offset, out var soleA);
+                    ShapeContactUpload.MarkerPoint(rigModels[supportB.Bone], deformations[supportB.Bone], supportB.Offset, out var soleB);
+                    Contacts[entity] = new ShapeContactState
+                    {
+                        SoleA = soleA,
+                        SoleB = soleB,
+                        HipHeight = state.Geometry.HipHeight,
+                        GroundY = state.Geometry.GroundY,
+                        Revision = candidate
+                    };
+                }
+            }
+            SharedFamilySystem.CommitSamples(contributions, sources, samples.Slice(0, active));
+            for (var b = 0; b < boneCount; b++)
+            {
+                var boneEntity = bones[b].Value;
+                if (!Transforms.HasComponent(boneEntity))
+                    continue;
+                var pose = displayed[b];
+                var uniform = pose.Scale.X;
+                Transforms[boneEntity] = LocalTransform.FromPositionRotationScale(
+                    Conversions.ToUnity(pose.Position), Conversions.ToUnity(pose.Rotation), uniform);
+                if (PostTransforms.HasComponent(boneEntity))
+                    PostTransforms[boneEntity] = new PostTransformMatrix
+                    {
+                        Value = float4x4.Scale(uniform != 0f ? Conversions.ToUnity(pose.Scale) / uniform : 1f)
+                    };
+            }
+            for (var i = 0; i < channelCount; i++)
+                channels[i] = new ShapeChannelState { Id = channels[i].Id, Requested = channels[i].Requested, Value = nextParameters[i].Value, Velocity = nextParameters[i].Velocity };
+            shapeStateData = shapeState;
+            clockData = clock;
+        }
+
+    }
+
+    [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
+    internal struct ShapeMeasureJob : IJobChunk
+    {
+        const int MaxBones = ShapeSkinPaletteSystem.MaxBones;
+        [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
+        [ReadOnly] public ComponentLookup<Rig> Rigs;
+        [ReadOnly] public BufferLookup<BoneEntity> Bones;
+        [ReadOnly] public BufferLookup<ShapeSkinDeformation> Deformations;
+        public int Limit;
+        public NativeList<PaletteRange>.ParallelWriter Ranges;
+        [ReadOnly] public ComponentTypeHandle<Skin> SkinType;
+        [ReadOnly] public ComponentTypeHandle<SkinBinding> BindingType;
+        [ReadOnly] public NativeArray<int> ChunkBase;
+
+        public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+        {
+            var skins = chunk.GetNativeArray(ref SkinType);
+            var bindings = chunk.GetNativeArray(ref BindingType);
+            var first = ChunkBase[unfilteredChunkIndex];
+            for (var i = 0; i < chunk.Count; i++)
+                Measure(first + i, skins[i], bindings[i]);
+        }
+
+        void Measure(int index, in Skin skin, in SkinBinding binding)
+        {
+            if (!skin.Value.IsCreated || !Shaped.HasComponent(skin.Rig))
+                return;
+            if (!Bones.HasBuffer(skin.Rig) || !Deformations.HasBuffer(skin.Rig) || !Rigs.HasComponent(skin.Rig))
+                return;
+            ref var blob = ref skin.Value.Value;
+            var boneCount = blob.Bones.Length;
+            if (boneCount <= 0 || boneCount > MaxBones || blob.Bindposes.Length != boneCount)
+                return;
+            var rigCount = Bones[skin.Rig].Length;
+            if (rigCount <= 0 || rigCount > MaxBones || Deformations[skin.Rig].Length != rigCount)
+                return;
+            var rigReference = Rigs[skin.Rig];
+            if (!rigReference.Value.IsCreated || rigReference.Value.Value.Bones.Length != rigCount)
+                return;
+            var start = (int)binding.MatrixBase;
+            if (start <= 0 || start > Limit - boneCount)
+                return;
+            Ranges.AddNoResize(new PaletteRange { Start = start, Count = boneCount, Index = index });
+        }
+    }
+
+    [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
+    internal unsafe struct ShapePaletteJob : IJobChunk
+    {
+        [ReadOnly] public ComponentLookup<Rig> Rigs;
+        [ReadOnly] public BufferLookup<BoneEntity> Bones;
+        [ReadOnly] public BufferLookup<ShapeSkinDeformation> Deformations;
+        [ReadOnly] public ComponentLookup<LocalTransform> Transforms;
+        [ReadOnly] public NativeArray<int> Offsets;
+        [NativeDisableParallelForRestriction] public NativeArray<byte> Built;
+        [NativeDisableParallelForRestriction] public NativeArray<float4x4> Staging;
+        [ReadOnly] public ComponentTypeHandle<Skin> SkinType;
+        [ReadOnly] public NativeArray<int> ChunkBase;
+
+        public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+        {
+            var skins = chunk.GetNativeArray(ref SkinType);
+            var first = ChunkBase[unfilteredChunkIndex];
+            for (var i = 0; i < chunk.Count; i++)
+                Build(first + i, skins[i]);
+        }
+
+        void Build(int index, in Skin skin)
+        {
+            var offset = Offsets[index];
+            if (offset < 0)
+                return;
+            ref var blob = ref skin.Value.Value;
+            var boneCount = blob.Bones.Length;
+            var rigBones = Bones[skin.Rig];
+            var rigCount = rigBones.Length;
+            var rigReference = Rigs[skin.Rig];
+            ref var rig = ref rigReference.Value.Value;
+            Span<Pose> localPose = stackalloc Pose[rigCount];
+            Span<int> parents = stackalloc int[rigCount];
+            for (var b = 0; b < rigCount; b++)
+            {
+                if (!Transforms.TryGetComponent(rigBones[b].Value, out var transform))
+                    return;
+                localPose[b] = new Pose
+                {
+                    Position = Conversions.ToMotion(transform.Position),
+                    Rotation = Conversions.ToMotion(transform.Rotation),
+                    Scale = Float3.One
+                };
+                parents[b] = rig.Bones[b].Parent;
+            }
+            Span<RigidPose> model = stackalloc RigidPose[rigCount];
+            if (RigidMath.Model(parents, localPose, model) != AnimationError.None)
+                return;
+            Span<Affine> bindMatrices = stackalloc Affine[boneCount];
+            for (var b = 0; b < boneCount; b++)
+                bindMatrices[b] = ToAffine(blob.Bindposes[b]);
+            Span<Affine> affineModel = stackalloc Affine[rigCount];
+            Span<Affine> palette = stackalloc Affine[boneCount];
+            Span<Float3x3> normals = stackalloc Float3x3[boneCount];
+            var paletteToRig = new ReadOnlySpan<int>(blob.Bones.GetUnsafePtr(), boneCount);
+            var build = ShapeSkinUpload.BuildPalette(ToAffine(blob.MeshFromRig), model,
+                Deformations[skin.Rig].Reinterpret<Affine>().AsNativeArray().AsReadOnlySpan(), paletteToRig, bindMatrices,
+                affineModel, palette, normals);
+            if (build != AnimationError.None)
+                return;
+            for (var b = 0; b < boneCount; b++)
+            {
+                var joint = palette[b];
+                Staging[offset + b] = new float4x4(
+                    new float4(Conversions.ToUnity(joint.C0), 0f), new float4(Conversions.ToUnity(joint.C1), 0f),
+                    new float4(Conversions.ToUnity(joint.C2), 0f), new float4(Conversions.ToUnity(joint.C3), 1f));
+            }
+            Built[index] = 1;
+        }
+
+        static Affine ToAffine(in float3x4 matrix)
+        {
+            return new Affine(
+                Conversions.ToMotion(matrix.c0), Conversions.ToMotion(matrix.c1),
+                Conversions.ToMotion(matrix.c2), Conversions.ToMotion(matrix.c3));
+        }
+    }
+}

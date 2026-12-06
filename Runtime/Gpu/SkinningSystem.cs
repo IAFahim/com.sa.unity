@@ -40,6 +40,8 @@ namespace SA
             var slot = EntityManager.GetComponentData<PoseSlot>(rigEntity);
             return generation != 0 && slot.Generation == generation ? slot.Base : -1;
         }
+        internal int CpuPoseCount { get; private set; }
+        internal bool LayoutChanged { get; private set; }
         internal GpuRegistry Registry => pipeline?.Registry;
 
         protected override void OnCreate()
@@ -87,8 +89,10 @@ namespace SA
                     Clips = GetBufferTypeHandle<ClipAsset>(true),
                     Masks = GetBufferTypeHandle<MaskAsset>(true),
                     Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                    Timelines = GetComponentTypeHandle<SharedTimeline>(true),
                     Frames = GetComponentTypeHandle<RecentFrames>(true),
                     Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
+                    BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
                     Counts = rigCounts
                 }.ScheduleParallel(rigs, Dependency);
                 counted = new SkinCountJob { Skins = GetComponentTypeHandle<Skin>(true), Counts = skinCounts }.ScheduleParallel(skins, counted);
@@ -99,7 +103,9 @@ namespace SA
             var instances = new NativeArray<GpuInstance>(totals[0], Allocator.TempJob);
             var motions = new NativeArray<GpuMotion>(totals[2], Allocator.TempJob);
             var cpuPoses = new NativeArray<float4x4>(totals[3], Allocator.TempJob);
+            CpuPoseCount = totals[3];
             var skinJobs = new NativeArray<GpuSkinJob>(totals[4], Allocator.TempJob);
+            using var moved = new NativeArray<byte>(skinCounts.Length, Allocator.TempJob);
             var offsets = new NativeArray<BonePose>(totals[6], Allocator.TempJob);
             using (FillMarker.Auto())
             {
@@ -110,6 +116,7 @@ namespace SA
                     Clips = GetBufferTypeHandle<ClipAsset>(true),
                     Masks = GetBufferTypeHandle<MaskAsset>(true),
                     Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                    Timelines = GetComponentTypeHandle<SharedTimeline>(true),
                     Worlds = GetComponentTypeHandle<LocalToWorld>(true),
                     BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
                     Frames = GetComponentTypeHandle<RecentFrames>(true),
@@ -133,6 +140,10 @@ namespace SA
                     Bindings = GetComponentTypeHandle<SkinBinding>(),
                     Slots = GetComponentLookup<PoseSlot>(true),
                     Shaped = GetComponentLookup<ShapeDriven>(true),
+                    Timelines = GetComponentLookup<SharedTimeline>(true),
+                    Culled = GetComponentLookup<SharedCulled>(true),
+                    BoneEntities = GetBufferLookup<BoneEntity>(true),
+                    Moved = moved,
                     Records = pipeline.Registry.Skins,
                     Bases = skinCounts,
                     Generation = generation,
@@ -142,6 +153,10 @@ namespace SA
                 }.ScheduleParallel(skins, filled);
                 filled.Complete();
             }
+
+            LayoutChanged = !changedSkins.IsEmpty;
+            for (var i = 0; i < moved.Length && !LayoutChanged; i++)
+                LayoutChanged = moved[i] != 0;
 
             using (UploadMarker.Auto())
                 pipeline.Execute(instances, motions, cpuPoses, totals[1], skinJobs, totals[5], offsets);
@@ -212,8 +227,10 @@ namespace SA
             [ReadOnly] public BufferTypeHandle<ClipAsset> Clips;
             [ReadOnly] public BufferTypeHandle<MaskAsset> Masks;
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
+            [ReadOnly] public ComponentTypeHandle<SharedTimeline> Timelines;
             [ReadOnly] public ComponentTypeHandle<RecentFrames> Frames;
             [ReadOnly] public BufferTypeHandle<GpuBoneTransition> Transitions;
+            [ReadOnly] public BufferTypeHandle<BoneEntity> BoneEntities;
             [NativeDisableParallelForRestriction] public NativeArray<RigTally> Counts;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
@@ -223,10 +240,11 @@ namespace SA
                 var clips = chunk.GetBufferAccessor(ref Clips);
                 var masks = chunk.GetBufferAccessor(ref Masks);
                 var counts = default(RigTally);
+                var poseOnly = chunk.Has(ref Timelines) && !chunk.Has(ref BoneEntities);
                 for (var i = 0; i < chunk.Count; i++)
                 {
                     var reference = rigs[i].Value;
-                    if (!reference.IsCreated)
+                    if (!reference.IsCreated || poseOnly)
                         continue;
                     ref var rig = ref reference.Value;
                     if (OnCpu(chunk, ref Cpu, i))
@@ -308,6 +326,7 @@ namespace SA
             [ReadOnly] public BufferTypeHandle<ClipAsset> Clips;
             [ReadOnly] public BufferTypeHandle<MaskAsset> Masks;
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
+            [ReadOnly] public ComponentTypeHandle<SharedTimeline> Timelines;
             [ReadOnly] public ComponentTypeHandle<LocalToWorld> Worlds;
             [ReadOnly] public BufferTypeHandle<BoneEntity> BoneEntities;
             [ReadOnly] public ComponentTypeHandle<RecentFrames> Frames;
@@ -334,6 +353,7 @@ namespace SA
                 var worlds = chunk.GetNativeArray(ref Worlds);
                 var slots = chunk.GetNativeArray(ref Slots);
                 var hasBones = chunk.Has(ref BoneEntities);
+                var poseOnly = !hasBones && chunk.Has(ref Timelines);
                 var boneEntities = hasBones ? chunk.GetBufferAccessor(ref BoneEntities) : default;
                 var at = Bases[unfilteredChunkIndex];
                 for (var i = 0; i < chunk.Count; i++)
@@ -345,7 +365,7 @@ namespace SA
                     {
                         ref var rig = ref reference.Value;
                         boneCount = rig.Bones.Length;
-                        if (OnCpu(chunk, ref Cpu, i))
+                        if (!poseOnly && OnCpu(chunk, ref Cpu, i))
                         {
                             slot = GpuPoseCount + at.CpuBones;
                             var rigFromWorld = math.inverse(worlds[i].Value);
@@ -358,7 +378,7 @@ namespace SA
                             }
                             at.CpuBones += boneCount;
                         }
-                        else if (Records.TryGetValue(rig.Id, out var record))
+                        else if (!poseOnly && Records.TryGetValue(rig.Id, out var record))
                         {
                             slot = at.GpuBones;
                             var motionBase = at.Motions;
@@ -415,6 +435,10 @@ namespace SA
             public ComponentTypeHandle<SkinBinding> Bindings;
             [ReadOnly] public ComponentLookup<PoseSlot> Slots;
             [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
+            [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
+            [ReadOnly] public ComponentLookup<SharedCulled> Culled;
+            [ReadOnly] public BufferLookup<BoneEntity> BoneEntities;
+            [NativeDisableParallelForRestriction] public NativeArray<byte> Moved;
             [ReadOnly] public NativeHashMap<Hash128, int3> Records;
             public ulong Generation;
             public int MatrixOffset;
@@ -437,14 +461,17 @@ namespace SA
                     if (skin.Value.IsCreated)
                     {
                         ref var blob = ref skin.Value.Value;
+                        var shared = Timelines.HasComponent(skin.Rig);
+                        var poseOnly = shared && !BoneEntities.HasBuffer(skin.Rig);
                         if (blob.Bones.Length == blob.Bindposes.Length && Records.TryGetValue(blob.Id, out var record)
-                            && Slots.TryGetComponent(skin.Rig, out var slot) && slot.Generation == Generation && slot.Base >= 0 && record.z < slot.BoneCount)
+                            && Slots.TryGetComponent(skin.Rig, out var slot) && slot.Generation == Generation
+                            && (poseOnly || slot.Base >= 0) && record.z < slot.BoneCount)
                         {
                             var outputBase = (uint)(MatrixOffset + at.y);
-                            job = new GpuSkinJob { Skin = (uint)record.x, PoseBase = (uint)slot.Base, OutputBase = outputBase };
                             binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = (uint)(InfluenceOffset + record.y) };
-                            if (Shaped.HasComponent(skin.Rig))
-                                job.Skin = GpuFrame.NoSkin;
+                            var culled = shared && Culled.HasComponent(skin.Rig) && Culled.IsComponentEnabled(skin.Rig);
+                            if (!poseOnly && !culled && !Shaped.HasComponent(skin.Rig))
+                                job = new GpuSkinJob { Skin = (uint)record.x, PoseBase = (uint)slot.Base, OutputBase = outputBase };
                         }
                         at.y += blob.Bones.Length;
                     }
@@ -453,7 +480,10 @@ namespace SA
                     changed |= current[i].MatrixBase != binding.MatrixBase || current[i].InfluenceBase != binding.InfluenceBase;
                 }
                 if (changed)
+                {
+                    Moved[unfilteredChunkIndex] = 1;
                     chunk.GetNativeArray(ref Bindings).CopyFrom(next);
+                }
             }
         }
     }

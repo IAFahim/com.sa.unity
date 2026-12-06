@@ -1,3 +1,10 @@
+0.4.0
+-----
+
+- Shared-family and Shape timelines evaluate poses on Burst workers. Their skin palettes build in parallel and upload adjacent ranges together. Requires SA Motion Unity Bridge 0.1.2.
+- **Bones → PoseOnly** on Shared Family Authoring keeps the evaluated pose on the rig and skips baking bone entities. Leave **Entities** selected for Shape, foot planting, pose features and rigid attachments. `SharedFamilyPose` copies the evaluated local or rig-space pose.
+- `SharedFamilyControl.SetCulled` lets callers hold a shared-family rig's pose and skin while its clips advance. Unculling evaluates the current clip position and starts fresh transition history. Culled skins are restored if palette slots move or the buffer grows.
+
 0.3.9
 -----
 

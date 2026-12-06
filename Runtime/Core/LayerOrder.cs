@@ -19,6 +19,32 @@ namespace SA
             }
         }
 
+        internal static int GroupShared(Span<Animation.ClipContribution> contributions, Span<Animation.LayerInput> layers)
+        {
+            for (var i = 1; i < contributions.Length; i++)
+            {
+                var contribution = contributions[i];
+                var at = i;
+                while (at > 0 && contributions[at - 1].Layer > contribution.Layer)
+                {
+                    contributions[at] = contributions[at - 1];
+                    at--;
+                }
+                contributions[at] = contribution;
+            }
+            var layerCount = 0;
+            var end = 0;
+            while (end < contributions.Length)
+            {
+                var first = end++;
+                var layer = contributions[first].Layer;
+                while (end < contributions.Length && contributions[end].Layer == layer)
+                    end++;
+                layers[layerCount++] = new Animation.LayerInput(layer, Animation.ClipMode.Override, first, end - first, 1f);
+            }
+            return layerCount;
+        }
+
         static bool Before(in ClipState a, in ClipState b)
         {
             if (a.Layer != b.Layer)

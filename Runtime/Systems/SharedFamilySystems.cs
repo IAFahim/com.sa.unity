@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Unity.Burst;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
@@ -9,7 +11,6 @@ using SA.Animation.Content;
 using SA.Motion.Inertialization;
 using SA.Motion.Numerics;
 using SA.Motion.Unity;
-using SharedMode = SA.Animation.ClipMode;
 
 namespace SA
 {
@@ -39,6 +40,23 @@ namespace SA
         {
             clock.Paused = paused ? (byte)1 : (byte)0;
         }
+
+        public static void SetCulled(EntityManager manager, Entity rig, bool culled)
+        {
+            if (!manager.HasComponent<SharedTimeline>(rig) || manager.HasComponent<ShapeDriven>(rig))
+                return;
+            if (!manager.HasComponent<SharedCulled>(rig))
+            {
+                if (!culled)
+                    return;
+                manager.AddComponent<SharedCulled>(rig);
+            }
+            manager.SetComponentEnabled<SharedCulled>(rig, culled);
+        }
+
+        public static bool IsCulled(EntityManager manager, Entity rig) =>
+            manager.HasComponent<SharedTimeline>(rig) && !manager.HasComponent<ShapeDriven>(rig)
+            && manager.HasComponent<SharedCulled>(rig) && manager.IsComponentEnabled<SharedCulled>(rig);
     }
 
     [UpdateInGroup(typeof(AnimationSystemGroup))]
@@ -46,94 +64,50 @@ namespace SA
     [global::Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
     public partial class SharedFamilySystem : SystemBase
     {
-        public const int CanonicalBones = 56;
+        public const int CanonicalBones = CanonicalHumanoid.BoneCount;
         const int MaxRigBones = 128;
-
-        sealed class RigState
-        {
-            public int BoneCount;
-            public int[] RigParents = Array.Empty<int>();
-            public PoseFrameState Frame;
-            public BoneFrameState[] Bones = Array.Empty<BoneFrameState>();
-            public BoneFrameState[] BoneScratch = Array.Empty<BoneFrameState>();
-            public ClipContribution[] PreviousContributions = new ClipContribution[SharedFamilyControl.MaxContributions];
-            public LayerInput[] PreviousLayers = new LayerInput[SharedFamilyControl.MaxContributions];
-            public Pose[] Committed = Array.Empty<Pose>();
-            public Pose[] PoseScratch = Array.Empty<Pose>();
-            public BlobAssetReference<SharedRetargetData> TableRef;
-            public RetargetBinding Binding;
-            public RetargetRow[] Rows = Array.Empty<RetargetRow>();
-        }
+        const int BoneCountFault = 1;
+        const int BoneEntityFault = 2;
+        const int FamilyFault = 3;
+        const int SampleFault = 4;
+        const int BlendFault = 5;
+        const int IdentityFault = 6;
+        const int RemapFault = 7;
+        const int SmoothFault = 8;
+        const int TableMissingFault = 9;
+        const int TableLoadFault = 10;
+        const int ClipLoadFault = 11;
+        const int InvalidClipFault = 12;
 
         EntityQuery rigs;
-        readonly Dictionary<Entity, RigState> states = new Dictionary<Entity, RigState>();
-        readonly Dictionary<AssetId, SharedClip> cache = new Dictionary<AssetId, SharedClip>();
-        readonly List<SharedClip> pinned = new List<SharedClip>();
-        readonly HashSet<string> warned = new HashSet<string>();
-
-        NativeArray<Pose> decoded;
-        NativeArray<int> blendOrder;
-        NativeArray<Pose> blended;
-        NativeArray<Pose> retargeted;
-        NativeArray<RigidPose> canonicalModel;
-        NativeArray<RigidPose> targetModel;
+        EntityQuery fresh;
+        EntityQuery changed;
+        EntityQuery tracked;
+        EntityQuery stale;
+        readonly Dictionary<(AssetId Artifact, AssetId Family), BlobAssetReference<SharedClipLayout>> clipLayouts = new Dictionary<(AssetId Artifact, AssetId Family), BlobAssetReference<SharedClipLayout>>();
+        readonly Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), BlobAssetReference<SharedTableLayout>> tableLayouts = new Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), BlobAssetReference<SharedTableLayout>>();
+        readonly Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), AnimationError> tableErrors = new Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), AnimationError>();
+        readonly HashSet<long> warned = new HashSet<long>();
         NativeArray<Pose> familyReference;
         NativeArray<int> canonicalParents;
-        NativeArray<PoseVelocity> zeroVelocity;
-        NativeArray<Pose> emptyPose;
-        NativeArray<float> emptyMask;
+        NativeQueue<SharedFault> faults;
+        ComponentTypeSet stateTypes;
+        ComponentTypeSet poseTypes;
+        uint stamp;
 
-        protected override void OnCreate()
+        static SharedFamilySystem latest;
+        static int lastActive;
+        static string lastAction = string.Empty;
+        static string lastSmooth = string.Empty;
+
+        static string lastWarning = string.Empty;
+
+        public static string LastWarning
         {
-            rigs = GetEntityQuery(
-                ComponentType.ReadOnly<SharedTimeline>(),
-                ComponentType.ReadOnly<Rig>(),
-                ComponentType.ReadOnly<SharedClipAsset>(),
-                ComponentType.ReadOnly<SharedContribution>(),
-                ComponentType.ReadWrite<SharedClock>(),
-                ComponentType.ReadOnly<SharedRetarget>(),
-                ComponentType.ReadOnly<BoneEntity>(),
-                ComponentType.Exclude<ShapeDriven>());
-            decoded = new NativeArray<Pose>(SharedFamilyControl.MaxContributions * CanonicalBones, Allocator.Persistent);
-            blendOrder = new NativeArray<int>(SharedFamilyControl.MaxContributions, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-            blended = new NativeArray<Pose>(CanonicalBones, Allocator.Persistent);
-            retargeted = new NativeArray<Pose>(MaxRigBones, Allocator.Persistent);
-            canonicalModel = new NativeArray<RigidPose>(CanonicalBones, Allocator.Persistent);
-            targetModel = new NativeArray<RigidPose>(MaxRigBones, Allocator.Persistent);
-            familyReference = new NativeArray<Pose>(CanonicalBones, Allocator.Persistent);
-            canonicalParents = new NativeArray<int>(CanonicalBones, Allocator.Persistent);
-            zeroVelocity = new NativeArray<PoseVelocity>(MaxRigBones, Allocator.Persistent);
-            emptyPose = new NativeArray<Pose>(0, Allocator.Persistent);
-            emptyMask = new NativeArray<float>(0, Allocator.Persistent);
-            CanonicalHumanoid.WriteReference(canonicalParents.AsSpan(), familyReference.AsSpan());
-        }
-
-        protected override void OnDestroy()
-        {
-            decoded.Dispose();
-            blendOrder.Dispose();
-            blended.Dispose();
-            retargeted.Dispose();
-            canonicalModel.Dispose();
-            targetModel.Dispose();
-            familyReference.Dispose();
-            canonicalParents.Dispose();
-            zeroVelocity.Dispose();
-            emptyPose.Dispose();
-            emptyMask.Dispose();
-            states.Clear();
-            cache.Clear();
-            pinned.Clear();
-        }
-
-        public static string LastWarning { get; private set; } = string.Empty;
-
-        void WarnOnce(string key, string message)
-        {
-            if (warned.Add(key))
+            get
             {
-                LastWarning = message;
-                UnityEngine.Debug.LogWarning(message);
+                ReadLatest();
+                return lastWarning ?? string.Empty;
             }
         }
 
@@ -141,315 +115,617 @@ namespace SA
 
         public static float LastStep { get; private set; }
 
-        public static int LastActive { get; private set; }
+        public static int LastActive
+        {
+            get
+            {
+                ReadLatest();
+                return lastActive;
+            }
+        }
 
-        public static string LastAction { get; private set; } = string.Empty;
+        public static string LastAction
+        {
+            get
+            {
+                ReadLatest();
+                return lastAction ?? string.Empty;
+            }
+        }
 
-        public static string LastSmooth { get; private set; } = string.Empty;
+        public static string LastSmooth
+        {
+            get
+            {
+                ReadLatest();
+                return lastSmooth ?? string.Empty;
+            }
+        }
+
+        protected override void OnCreate()
+        {
+            rigs = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedContribution>()
+                .WithAll<SharedClock, SharedRetarget>()
+                .WithNone<ShapeDriven>()
+                .Build(this);
+            fresh = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedContribution>()
+                .WithAll<SharedClock, SharedRetarget>()
+                .WithNone<ShapeDriven, SharedPoseState>()
+                .Build(this);
+            changed = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedRetarget>()
+                .WithAllRW<SharedTableRef>()
+                .WithAllRW<SharedClipLayoutRef>()
+                .WithNone<ShapeDriven>()
+                .Build(this);
+            changed.SetChangedVersionFilter(new[] { ComponentType.ReadOnly<SharedClipAsset>(), ComponentType.ReadOnly<SharedRetarget>() });
+            tracked = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<SharedTimeline, SharedPoseState>()
+                .WithNone<ShapeDriven>()
+                .Build(this);
+            stale = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<SharedPoseState>().WithNone<SharedTimeline>().AddAdditionalQuery()
+                .WithAll<SharedPoseState, ShapeDriven>()
+                .Build(this);
+            stateTypes = new ComponentTypeSet(new[]
+            {
+                ComponentType.ReadWrite<SharedPoseState>(),
+                ComponentType.ReadWrite<SharedTableRef>(),
+                ComponentType.ReadWrite<SharedClipLayoutRef>(),
+                ComponentType.ReadWrite<SharedBoneState>(),
+                ComponentType.ReadWrite<SharedCommittedPose>(),
+                ComponentType.ReadWrite<SharedPreviousContribution>(),
+                ComponentType.ReadWrite<SharedPreviousLayer>()
+            });
+            poseTypes = new ComponentTypeSet(new[]
+            {
+                ComponentType.ReadWrite<SharedPoseState>(),
+                ComponentType.ReadWrite<SharedBoneState>(),
+                ComponentType.ReadWrite<SharedCommittedPose>(),
+                ComponentType.ReadWrite<SharedPreviousContribution>(),
+                ComponentType.ReadWrite<SharedPreviousLayer>()
+            });
+            familyReference = new NativeArray<Pose>(CanonicalBones, Allocator.Persistent);
+            canonicalParents = new NativeArray<int>(CanonicalBones, Allocator.Persistent);
+            faults = new NativeQueue<SharedFault>(Allocator.Persistent);
+            CanonicalHumanoid.WriteReference(canonicalParents.AsSpan(), familyReference.AsSpan());
+        }
+
+        protected override void OnDestroy()
+        {
+            CompleteDependency();
+            EntityManager.CompleteAllTrackedJobs();
+            if (ReferenceEquals(latest, this))
+                latest = null;
+            familyReference.Dispose();
+            canonicalParents.Dispose();
+            faults.Dispose();
+            foreach (var layout in clipLayouts.Values)
+                if (layout.IsCreated)
+                    layout.Dispose();
+            foreach (var layout in tableLayouts.Values)
+                if (layout.IsCreated)
+                    layout.Dispose();
+            clipLayouts.Clear();
+            tableLayouts.Clear();
+            tableErrors.Clear();
+            warned.Clear();
+        }
 
         protected override void OnUpdate()
         {
-            var step = SystemAPI.Time.DeltaTime;
-            LastStep = step;
-            pinned.Clear();
-            var entities = rigs.ToEntityArray(Allocator.Temp);
-            LastEntityCount = entities.Length;
-            foreach (var entity in entities)
-                UpdateRig(entity, step);
-            entities.Dispose();
-            Entity dead = Entity.Null;
-            foreach (var pair in states)
-                if (!EntityManager.Exists(pair.Key) || !EntityManager.HasComponent<SharedTimeline>(pair.Key))
-                {
-                    dead = pair.Key;
-                    break;
-                }
-            if (dead != Entity.Null)
-                states.Remove(dead);
+            CompleteDependency();
+            Report();
+            if (!stale.IsEmptyIgnoreFilter)
+                EntityManager.RemoveComponent(stale, poseTypes);
+            if (!fresh.IsEmptyIgnoreFilter)
+                EntityManager.AddComponent(fresh, stateTypes);
+            Resolve();
+            latest = this;
+            LastStep = SystemAPI.Time.DeltaTime;
+            LastEntityCount = rigs.CalculateEntityCount();
+            stamp++;
+            Dependency = new RigJob
+            {
+                DeltaTime = SystemAPI.Time.DeltaTime,
+                Stamp = stamp,
+                FamilyReference = familyReference,
+                CanonicalParents = canonicalParents,
+                Bones = SystemAPI.GetBufferLookup<BoneEntity>(true),
+                Transforms = SystemAPI.GetComponentLookup<LocalTransform>(),
+                PostTransforms = SystemAPI.GetComponentLookup<PostTransformMatrix>(),
+                Faults = faults.AsParallelWriter()
+            }.ScheduleParallel(Dependency);
+            Dependency = new CulledJob { DeltaTime = SystemAPI.Time.DeltaTime }.ScheduleParallel(Dependency);
         }
 
-        unsafe void UpdateRig(Entity entity, float deltaTime)
+        internal static float AdvanceClock(ref SharedClock clock, float deltaTime, out bool seek)
         {
-            var rigReference = EntityManager.GetComponentData<Rig>(entity);
-            if (!rigReference.Value.IsCreated)
-                return;
-            ref var rig = ref rigReference.Value.Value;
-            var boneCount = rig.Bones.Length;
-            if (boneCount <= 0 || boneCount > MaxRigBones)
-            {
-                WarnOnce("bones" + entity.Index, "SA: timeline rig has " + boneCount + " bones, expected 1.." + MaxRigBones + ".");
-                return;
-            }
-            var clock = EntityManager.GetComponentData<SharedClock>(entity);
-            var seek = clock.Seek != 0;
-            var advance = clock.Paused == 0 && !seek ? deltaTime : 0f;
-            if (advance < 0f)
-                advance = 0f;
+            seek = clock.Seek != 0;
+            clock.Seek = 0;
+            var advance = clock.Paused == 0 && !seek && deltaTime > 0f && !float.IsInfinity(deltaTime) ? deltaTime : 0f;
             if (advance > 0f)
             {
                 clock.Seconds += advance;
                 clock.Tick++;
             }
-            clock.Seek = 0;
-            var tableReference = EntityManager.GetComponentData<SharedRetarget>(entity).Value;
-            if (!tableReference.IsCreated)
-            {
-                WarnOnce("table" + entity.Index, "SA: timeline rig is missing its retarget table.");
-                return;
-            }
-            if (!states.TryGetValue(entity, out var state) || state.BoneCount != boneCount)
-            {
-                state = new RigState { BoneCount = boneCount };
-                state.RigParents = new int[boneCount];
-                for (var b = 0; b < boneCount; b++)
-                    state.RigParents[b] = rig.Bones[b].Parent;
-                state.Bones = new BoneFrameState[boneCount];
-                state.BoneScratch = new BoneFrameState[boneCount];
-                state.Committed = new Pose[boneCount];
-                state.PoseScratch = new Pose[boneCount];
-                states[entity] = state;
-            }
-            if (!state.TableRef.Equals(tableReference) || state.Rows.Length == 0)
-            {
-                ref var tableBytes = ref tableReference.Value.Table;
-                var error = RetargetFile.Load(
-                    new ReadOnlySpan<byte>(tableBytes.GetUnsafePtr(), tableBytes.Length),
-                    tableReference.Value.Family, tableReference.Value.Target,
-                    canonicalParents.AsSpan(), familyReference.AsSpan(),
-                    out state.Binding, out state.Rows);
-                if (error != AnimationError.None)
-                {
-                    WarnOnce("tableload" + entity.Index, "SA: timeline rig table failed to load (" + error + ").");
-                    return;
-                }
-                state.TableRef = tableReference;
-                state.Frame = default;
-            }
-            var clips = EntityManager.GetBuffer<SharedClipAsset>(entity);
-            var contributions = EntityManager.GetBuffer<SharedContribution>(entity);
-            var bones = EntityManager.GetBuffer<BoneEntity>(entity);
-            if (bones.Length < boneCount)
-            {
-                WarnOnce("boneentities" + entity.Index, "SA: timeline rig has " + bones.Length + " bone entities for " + boneCount + " bones.");
-                return;
-            }
+            return advance;
+        }
+
+        internal static bool ActiveClipsAvailable(in DynamicBuffer<SharedContribution> contributions,
+            in DynamicBuffer<SharedClipAsset> clips, in DynamicBuffer<SharedClipLayoutRef> layouts)
+        {
             for (var i = 0; i < contributions.Length; i++)
             {
                 var element = contributions[i];
-                if (element.Weight > 0f && ((uint)element.Clip >= (uint)clips.Length || !clips[element.Clip].Value.IsCreated))
-                {
-                    WarnOnce("missingclip" + entity.Index, "SA: timeline clip is unavailable. Kept the last pose.");
-                    return;
-                }
+                if (element.Weight > 0f && ((uint)element.Clip >= (uint)clips.Length ||
+                    (uint)element.Clip >= (uint)layouts.Length || !layouts[element.Clip].Value.IsCreated))
+                    return false;
             }
-            Span<ClipContribution> ordered = stackalloc ClipContribution[SharedFamilyControl.MaxContributions];
-            Span<int> clipFor = stackalloc int[SharedFamilyControl.MaxContributions];
-            Span<int> sourceFor = stackalloc int[SharedFamilyControl.MaxContributions];
-            Span<double> samples = stackalloc double[SharedFamilyControl.MaxContributions];
+            return true;
+        }
+
+        internal static int GatherContributions(in DynamicBuffer<SharedContribution> contributions, in DynamicBuffer<SharedClipLayoutRef> layouts,
+            in SharedClock clock, float advance, bool seek, Span<ClipContribution> ordered, Span<int> sources, Span<double> samples)
+        {
             var active = 0;
-            for (var i = 0; i < contributions.Length && active < SharedFamilyControl.MaxContributions; i++)
+            for (var i = 0; i < contributions.Length && active < ordered.Length; i++)
             {
                 var element = contributions[i];
-                if (element.Weight <= 0f || element.Clip < 0 || element.Clip >= clips.Length)
+                if (element.Weight <= 0f || (uint)element.Clip >= (uint)layouts.Length || !layouts[element.Clip].Value.IsCreated)
                     continue;
-                ref var blob = ref clips[element.Clip].Value.Value;
-                if (blob.Bytes.Length == 0 || blob.BoneCount != CanonicalBones)
-                {
-                    WarnOnce("invalidclip" + entity.Index, "SA: active shared clip has invalid data. Kept the last pose.");
-                    return;
-                }
-                if (!cache.TryGetValue(blob.Artifact, out var shared))
-                {
-                    var load = SharedClipReader.Load(
-                        new ReadOnlySpan<byte>(blob.Bytes.GetUnsafePtr(), blob.Bytes.Length),
-                        blob.Family, familyReference.AsSpan(), out shared);
-                    if (load != AnimationError.None || shared == null)
-                    {
-                        WarnOnce("clip" + blob.Artifact.GetHashCode(), "SA: timeline clip failed to load (" + load + ").");
-                        return;
-                    }
-                    cache.Add(blob.Artifact, shared);
-                }
-                if (!pinned.Contains(shared))
-                    pinned.Add(shared);
-                var sample = seek ? clock.Seconds + element.Offset : element.Sample + advance * element.Speed;
-                sample = WrapSample(sample, blob.Duration, blob.Loop != 0);
-                sourceFor[active] = i;
+                ref var clip = ref layouts[element.Clip].Value.Value;
+                var seconds = seek ? clock.Seconds + element.Offset : element.Sample + advance * element.Speed;
+                var sample = WrapSample(seconds, clip.Duration, clip.Loop != 0);
+                sources[active] = i;
                 samples[active] = sample;
-                ordered[active] = new ClipContribution(new ClipHandle((uint)element.Clip, 1), sample, element.Weight, element.Layer, element.Mask);
-                clipFor[active] = element.Clip;
-                active++;
+                ordered[active++] = new ClipContribution(new ClipHandle((uint)element.Clip, 1), sample, element.Weight, element.Layer, element.Mask);
             }
-            if (active == 0)
-            {
-                EntityManager.SetComponentData(entity, clock);
-                return;
-            }
-            SortByLayer(ordered.Slice(0, active), clipFor.Slice(0, active));
-            Span<LayerInput> layers = stackalloc LayerInput[SharedFamilyControl.MaxContributions];
-            var layerCount = BuildLayers(ordered.Slice(0, active), layers);
-            var family = clips[clipFor[0]].Value.Value.Family;
-            for (var i = 1; i < active; i++)
-            {
-                if (clips[clipFor[i]].Value.Value.Family != family)
-                {
-                    WarnOnce("family" + entity.Index, "SA: timeline rig mixes clip families in one tick.");
-                    return;
-                }
-            }
-            for (var i = 0; i < active; i++)
-            {
-                var shared = cache[clips[clipFor[i]].Value.Value.Artifact];
-                var slice = decoded.GetSubArray(i * CanonicalBones, CanonicalBones).AsSpan();
-                var error = shared.Sample(ordered[i].SampleSeconds, familyReference.AsSpan(), slice);
-                if (error != AnimationError.None)
-                {
-                    WarnOnce("sample" + entity.Index, "SA: timeline clip sample failed (" + error + ").");
-                    return;
-                }
-            }
-            var blend = CanonicalBlend.Evaluate(
-                ordered.Slice(0, active), layers.Slice(0, layerCount), decoded.GetSubArray(0, active * CanonicalBones).AsSpan(),
-                emptyPose.AsSpan(), emptyMask.AsSpan(),
-                familyReference.AsSpan(), blended.AsSpan(), blendOrder.AsSpan());
-            if (blend != AnimationError.None)
-            {
-                WarnOnce("blend" + entity.Index, "SA: timeline blend failed (" + blend + ").");
-                return;
-            }
-            var destination = retargeted.GetSubArray(0, boneCount).AsSpan();
-            if (family == state.Binding.Target && boneCount == CanonicalBones)
-            {
-                var identity = IdentityRetarget.Apply(family, state.Binding.Target,
-                    new ReadOnlySpan<int>(state.RigParents), blended.AsSpan(),
-                    targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
-                if (identity != AnimationError.None)
-                {
-                    WarnOnce("identity" + entity.Index, "SA: timeline identity retarget failed (" + identity + ").");
-                    return;
-                }
-            }
-            else
-            {
-                var remap = RetargetTable.ApplyWithTranslations(family, state.Binding,
-                    canonicalParents.AsSpan(), blended.AsSpan(), familyReference.AsSpan(), state.Rows,
-                    canonicalModel.AsSpan(), targetModel.GetSubArray(0, boneCount).AsSpan(), destination);
-                if (remap != AnimationError.None)
-                {
-                    WarnOnce("remap" + entity.Index, "SA: timeline retarget failed (" + remap + ").");
-                    return;
-                }
-            }
-            var membershipChanged = !SameMembers(ordered.Slice(0, active), state, active);
-            if (membershipChanged)
-                clock.Continuity++;
-            var pausedChange = advance == 0f && membershipChanged;
-            if (advance == 0f && !seek && !pausedChange && state.Frame.Initialized != 0)
-            {
-                EntityManager.SetComponentData(entity, clock);
-                return;
-            }
-            if (seek || pausedChange)
-                clock.Tick++;
-            var frame = new AnimationFrame(clock.Tick, 0, clock.Continuity, clock.Seconds, advance, clock.Transition,
-                seek || pausedChange ? FrameMode.Seek : FrameMode.Advance, 0.1f);
-            var smooth = TimelinePose.Evaluate(frame, ordered.Slice(0, active), layers.Slice(0, layerCount), true, destination,
-                zeroVelocity.GetSubArray(0, boneCount).AsSpan(), ref state.Frame, state.Bones, state.BoneScratch,
-                state.PreviousContributions, state.PreviousLayers, state.Committed, state.PoseScratch, out var action);
-            LastActive = active;
-            LastAction = action.ToString();
-            LastSmooth = smooth.ToString();
-            if (smooth != AnimationError.None)
-            {
-                WarnOnce("smooth" + entity.Index, "SA: timeline smoothing failed (" + smooth + ").");
-                return;
-            }
-            for (var i = 0; i < active; i++)
-            {
-                var element = contributions[sourceFor[i]];
-                element.Sample = samples[i];
-                contributions[sourceFor[i]] = element;
-            }
-            for (var b = 0; b < boneCount; b++)
-            {
-                var boneEntity = bones[b].Value;
-                if (!EntityManager.HasComponent<LocalTransform>(boneEntity))
-                    continue;
-                var pose = state.Committed[b];
-                var uniform = pose.Scale.X;
-                EntityManager.SetComponentData(boneEntity, LocalTransform.FromPositionRotationScale(
-                    Conversions.ToUnity(pose.Position), Conversions.ToUnity(pose.Rotation), uniform));
-                if (EntityManager.HasComponent<PostTransformMatrix>(boneEntity))
-                    EntityManager.SetComponentData(boneEntity, new PostTransformMatrix
-                    {
-                        Value = float4x4.Scale(uniform != 0f ? Conversions.ToUnity(pose.Scale) / uniform : 1f)
-                    });
-            }
-            EntityManager.SetComponentData(entity, clock);
+            return active;
         }
 
         static double WrapSample(double sample, double duration, bool loop)
         {
             if (!(duration > 0.0))
                 return 0.0;
-            if (loop)
-            {
-                sample %= duration;
-                if (sample < 0.0)
-                    sample += duration;
-                return sample;
-            }
-            if (sample < 0.0)
-                return 0.0;
-            return sample > duration ? duration : sample;
+            if (!loop)
+                return sample < 0.0 ? 0.0 : sample > duration ? duration : sample;
+            sample %= duration;
+            return sample < 0.0 ? sample + duration : sample;
         }
 
-        static void SortByLayer(Span<ClipContribution> contributions, Span<int> clipFor)
+        internal static void CommitSamples(DynamicBuffer<SharedContribution> contributions, ReadOnlySpan<int> source, ReadOnlySpan<double> samples)
         {
-            for (var i = 1; i < contributions.Length; i++)
+            for (var i = 0; i < samples.Length; i++)
             {
-                var contribution = contributions[i];
-                var clip = clipFor[i];
-                var j = i - 1;
-                while (j >= 0 && contributions[j].Layer > contribution.Layer)
-                {
-                    contributions[j + 1] = contributions[j];
-                    clipFor[j + 1] = clipFor[j];
-                    j--;
-                }
-                contributions[j + 1] = contribution;
-                clipFor[j + 1] = clip;
+                var element = contributions[source[i]];
+                element.Sample = samples[i];
+                contributions[source[i]] = element;
             }
         }
 
-        static int BuildLayers(ReadOnlySpan<ClipContribution> contributions, Span<LayerInput> layers)
+        internal static bool SameMembers(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<ClipContribution> previous, int previousCount)
         {
-            var count = 0;
-            var i = 0;
-            while (i < contributions.Length)
-            {
-                var layer = contributions[i].Layer;
-                var first = i;
-                while (i < contributions.Length && contributions[i].Layer == layer)
-                    i++;
-                layers[count++] = new LayerInput(layer, SharedMode.Override, first, i - first, 1f);
-            }
-            return count;
-        }
-
-        static bool SameMembers(ReadOnlySpan<ClipContribution> contributions, RigState state, int active)
-        {
-            if (state.Frame.ContributionCount != active)
+            if (previousCount != contributions.Length)
                 return false;
-            for (var i = 0; i < active; i++)
+            for (var i = 0; i < contributions.Length; i++)
             {
-                var previous = state.PreviousContributions[i];
-                if (previous.Clip.Slot != contributions[i].Clip.Slot || previous.Layer != contributions[i].Layer || previous.MaskIndex != contributions[i].MaskIndex)
-                    return false;
-                if (Math.Abs(previous.Weight - contributions[i].Weight) > 1e-6f)
+                var before = previous[i];
+                var after = contributions[i];
+                if (before.Clip.Slot != after.Clip.Slot || before.Layer != after.Layer || before.MaskIndex != after.MaskIndex
+                    || Math.Abs(before.Weight - after.Weight) > 1e-6f)
                     return false;
             }
             return true;
+        }
+
+        static void ReadLatest()
+        {
+            var system = latest;
+            if (system == null || system.World == null || !system.World.IsCreated)
+                return;
+            system.ReadLast();
+        }
+
+        void ReadLast()
+        {
+            CompleteDependency();
+            Report();
+            var entities = tracked.ToEntityArray(Allocator.Temp);
+            for (var i = entities.Length - 1; i >= 0; i--)
+            {
+                var state = EntityManager.GetComponentData<SharedPoseState>(entities[i]);
+                if (state.Stamp != stamp)
+                    continue;
+                lastActive = state.Active;
+                lastAction = state.Action.ToString();
+                lastSmooth = state.Smooth.ToString();
+                break;
+            }
+            entities.Dispose();
+        }
+
+        void Warn(int kind, long subject, string message, Action<string> sink = null)
+        {
+            if (!warned.Add(((long)kind << 40) ^ subject))
+                return;
+            if (sink != null)
+            {
+                sink(message);
+                return;
+            }
+            lastWarning = message;
+            UnityEngine.Debug.LogWarning(message);
+        }
+
+        void Report()
+        {
+            while (faults.TryDequeue(out var fault))
+            {
+                var kind = fault.Kind;
+                var error = ((AnimationError)fault.First).ToString();
+                var message = kind == BoneCountFault ? "SA: timeline rig has " + fault.First + " bones, expected 1.." + MaxRigBones + "."
+                    : kind == BoneEntityFault ? "SA: timeline rig has " + fault.First + " bone entities for " + fault.Second + " bones."
+                    : kind == InvalidClipFault ? "SA: timeline clip is unavailable or invalid. Kept the last pose."
+                    : kind == FamilyFault ? "SA: timeline rig mixes clip families in one tick."
+                    : kind == SampleFault ? "SA: timeline clip sample failed (" + error + ")."
+                    : kind == BlendFault ? "SA: timeline blend failed (" + error + ")."
+                    : kind == IdentityFault ? "SA: timeline identity retarget failed (" + error + ")."
+                    : kind == RemapFault ? "SA: timeline retarget failed (" + error + ")."
+                    : "SA: timeline smoothing failed (" + error + ").";
+                Warn(kind, fault.Rig.Index, message);
+            }
+        }
+
+        void Resolve()
+        {
+            if (changed.IsEmpty)
+                return;
+            var entities = changed.ToEntityArray(Allocator.Temp);
+            ResolveLayouts(entities, "timeline", null);
+            entities.Dispose();
+        }
+
+        internal unsafe void ResolveLayouts(NativeArray<Entity> entities, string subject, Action<string> sink)
+        {
+            foreach (var entity in entities)
+            {
+                var retarget = EntityManager.GetComponentData<SharedRetarget>(entity).Value;
+                EntityManager.SetComponentData(entity, new SharedTableRef
+                {
+                    Value = TableLayout(entity, retarget, subject, sink),
+                    Source = retarget.IsCreated ? (long)retarget.GetUnsafePtr() : 0
+                });
+                var clips = EntityManager.GetBuffer<SharedClipAsset>(entity, true);
+                var layouts = EntityManager.GetBuffer<SharedClipLayoutRef>(entity);
+                layouts.ResizeUninitialized(clips.Length);
+                for (var i = 0; i < clips.Length; i++)
+                    layouts[i] = new SharedClipLayoutRef { Value = ClipLayout(clips[i].Value, subject, sink) };
+            }
+        }
+
+        unsafe BlobAssetReference<SharedTableLayout> TableLayout(Entity entity, BlobAssetReference<SharedRetargetData> retarget, string subject, Action<string> sink)
+        {
+            if (!retarget.IsCreated)
+            {
+                Warn(TableMissingFault, entity.Index, "SA: " + subject + " rig is missing its retarget table.", sink);
+                return default;
+            }
+            ref var data = ref retarget.Value;
+            var family = data.Family;
+            var target = data.Target;
+            var key = (xxHash3.Hash128(data.Table.GetUnsafePtr(), data.Table.Length), family, target);
+            if (tableLayouts.TryGetValue(key, out var layout))
+            {
+                if (!layout.IsCreated)
+                    Warn(TableLoadFault, entity.Index, "SA: " + subject + " rig table failed to load (" + tableErrors[key] + ").", sink);
+                return layout;
+            }
+            var error = RetargetFile.Load(new ReadOnlySpan<byte>(data.Table.GetUnsafePtr(), data.Table.Length), family, target,
+                canonicalParents.AsSpan(), familyReference.AsSpan(), out var binding, out var rows);
+            if (error != AnimationError.None)
+            {
+                tableLayouts.Add(key, default);
+                tableErrors.Add(key, error);
+                Warn(TableLoadFault, entity.Index, "SA: " + subject + " rig table failed to load (" + error + ").", sink);
+                return default;
+            }
+            var builder = new BlobBuilder(Allocator.Temp);
+            ref var root = ref builder.ConstructRoot<SharedTableLayout>();
+            root.Binding = binding;
+            var stored = builder.Allocate(ref root.Rows, rows.Length);
+            for (var i = 0; i < rows.Length; i++)
+                stored[i] = rows[i];
+            layout = builder.CreateBlobAssetReference<SharedTableLayout>(Allocator.Persistent);
+            builder.Dispose();
+            tableLayouts.Add(key, layout);
+            return layout;
+        }
+
+        unsafe BlobAssetReference<SharedClipLayout> ClipLayout(BlobAssetReference<SharedClipData> clip, string subject, Action<string> sink)
+        {
+            if (!clip.IsCreated)
+                return default;
+            ref var data = ref clip.Value;
+            if (data.Bytes.Length == 0 || data.BoneCount != CanonicalBones)
+                return default;
+            var artifact = data.Artifact;
+            if (clipLayouts.TryGetValue((artifact, data.Family), out var layout))
+                return layout;
+            var load = SharedClipReader.Load(new ReadOnlySpan<byte>(data.Bytes.GetUnsafePtr(), data.Bytes.Length), data.Family, familyReference.AsSpan(), out var shared);
+            var blocks = 0;
+            var bytes = 0;
+            if (load == AnimationError.None)
+                load = shared == null ? AnimationError.InvalidFormat : SharedClipStorage.Measure(shared, out blocks, out bytes);
+            if (load != AnimationError.None)
+            {
+                clipLayouts.Add((artifact, data.Family), default);
+                Warn(ClipLoadFault, artifact.GetHashCode(), "SA: " + subject + " clip failed to load (" + load + ").", sink);
+                return default;
+            }
+            var builder = new BlobBuilder(Allocator.Temp);
+            ref var root = ref builder.ConstructRoot<SharedClipLayout>();
+            root.Duration = shared.Duration;
+            root.SampleCount = shared.SampleCount;
+            root.Loop = (byte)(shared.Loop ? 1 : 0);
+            var tracks = builder.Allocate(ref root.Tracks, shared.Tracks.Length);
+            for (var i = 0; i < shared.Tracks.Length; i++)
+                tracks[i] = shared.Tracks[i];
+            var segments = builder.Allocate(ref root.Segments, shared.Segments.Length);
+            var blockArray = builder.Allocate(ref root.Blocks, blocks);
+            var byteArray = builder.Allocate(ref root.Bytes, bytes);
+            var write = SharedClipStorage.Write(shared,
+                new Span<SegmentRange>(segments.GetUnsafePtr(), segments.Length),
+                new Span<TrackBlock>(blockArray.GetUnsafePtr(), blockArray.Length),
+                new Span<byte>(byteArray.GetUnsafePtr(), byteArray.Length));
+            if (write != AnimationError.None)
+            {
+                builder.Dispose();
+                clipLayouts.Add((artifact, data.Family), default);
+                Warn(ClipLoadFault, artifact.GetHashCode(), "SA: " + subject + " clip failed to load (" + write + ").", sink);
+                return default;
+            }
+            layout = builder.CreateBlobAssetReference<SharedClipLayout>(Allocator.Persistent);
+            builder.Dispose();
+            clipLayouts.Add((artifact, data.Family), layout);
+            return layout;
+        }
+
+        [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
+        [WithAll(typeof(SharedTimeline))]
+        [WithNone(typeof(ShapeDriven), typeof(SharedCulled))]
+        unsafe partial struct RigJob : IJobEntity
+        {
+            public float DeltaTime;
+            public uint Stamp;
+            [ReadOnly] public NativeArray<Pose> FamilyReference;
+            [ReadOnly] public NativeArray<int> CanonicalParents;
+            [ReadOnly] public BufferLookup<BoneEntity> Bones;
+            [NativeDisableParallelForRestriction] public ComponentLookup<LocalTransform> Transforms;
+            [NativeDisableParallelForRestriction] public ComponentLookup<PostTransformMatrix> PostTransforms;
+            public NativeQueue<SharedFault>.ParallelWriter Faults;
+
+            [BurstDiscard]
+            static void MarkManaged(ref byte native) => native = 0;
+
+            static ReadOnlySpan<T> View<T>(ref BlobArray<T> array) where T : unmanaged =>
+                new ReadOnlySpan<T>(array.GetUnsafePtr(), array.Length);
+
+            static void Clear<T>(DynamicBuffer<T> buffer, int length) where T : unmanaged, IBufferElementData
+            {
+                buffer.ResizeUninitialized(length);
+                UnsafeUtility.MemClear(buffer.GetUnsafePtr(), (long)length * UnsafeUtility.SizeOf<T>());
+            }
+
+            void Fault(Entity rig, int kind, int first, int second) =>
+                Faults.Enqueue(new SharedFault { Rig = rig, Kind = kind, First = first, Second = second });
+
+            void Execute(Entity entity, in Rig rigReference, in SharedTableRef table, in DynamicBuffer<SharedClipAsset> clips,
+                in DynamicBuffer<SharedClipLayoutRef> layouts, ref DynamicBuffer<SharedContribution> contributions,
+                ref SharedClock clockData, ref SharedPoseState state, ref DynamicBuffer<SharedBoneState> boneStates,
+                ref DynamicBuffer<SharedCommittedPose> committed, ref DynamicBuffer<SharedPreviousContribution> previousContributions,
+                ref DynamicBuffer<SharedPreviousLayer> previousLayers)
+            {
+                if (!rigReference.Value.IsCreated)
+                    return;
+                ref var rig = ref rigReference.Value.Value;
+                var boneCount = rig.Bones.Length;
+                if (boneCount <= 0 || boneCount > MaxRigBones)
+                {
+                    Fault(entity, BoneCountFault, boneCount, 0);
+                    return;
+                }
+                var clock = clockData;
+                var advance = AdvanceClock(ref clock, DeltaTime, out var seek);
+                if (!table.Value.IsCreated)
+                    return;
+                if (state.BoneCount != boneCount)
+                {
+                    state = default;
+                    state.BoneCount = boneCount;
+                    Clear(boneStates, boneCount);
+                    Clear(committed, boneCount);
+                    Clear(previousContributions, SharedFamilyControl.MaxContributions);
+                    Clear(previousLayers, SharedFamilyControl.MaxContributions);
+                }
+                var tableChanged = state.Table != table.Source;
+                var hasBones = Bones.TryGetBuffer(entity, out var bones);
+                if (hasBones && bones.Length < boneCount)
+                {
+                    Fault(entity, BoneEntityFault, bones.Length, boneCount);
+                    return;
+                }
+                if (!ActiveClipsAvailable(contributions, clips, layouts))
+                {
+                    Fault(entity, InvalidClipFault, 0, 0);
+                    return;
+                }
+                Span<ClipContribution> ordered = stackalloc ClipContribution[SharedFamilyControl.MaxContributions];
+                Span<int> sourceFor = stackalloc int[SharedFamilyControl.MaxContributions];
+                Span<double> samples = stackalloc double[SharedFamilyControl.MaxContributions];
+                var active = GatherContributions(contributions, layouts, clock, advance, seek, ordered, sourceFor, samples);
+                if (active == 0)
+                {
+                    clockData = clock;
+                    return;
+                }
+                ordered = ordered.Slice(0, active);
+                Span<LayerInput> layers = stackalloc LayerInput[SharedFamilyControl.MaxContributions];
+                layers = layers.Slice(0, LayerOrder.GroupShared(ordered, layers));
+                var family = clips[(int)ordered[0].Clip.Slot].Value.Value.Family;
+                for (var i = 1; i < active; i++)
+                {
+                    if (clips[(int)ordered[i].Clip.Slot].Value.Value.Family != family)
+                    {
+                        Fault(entity, FamilyFault, 0, 0);
+                        return;
+                    }
+                }
+                var reference = FamilyReference.AsReadOnlySpan();
+                var canonical = CanonicalParents.AsReadOnlySpan();
+                Span<Pose> decoded = stackalloc Pose[active * CanonicalBones];
+                for (var i = 0; i < active; i++)
+                {
+                    ref var layout = ref layouts[(int)ordered[i].Clip.Slot].Value.Value;
+                    var error = SegmentSampling.Sample(layout.Duration, layout.SampleCount, layout.Loop != 0, ordered[i].SampleSeconds,
+                        View(ref layout.Tracks), View(ref layout.Segments), View(ref layout.Blocks), View(ref layout.Bytes),
+                        reference, decoded.Slice(i * CanonicalBones, CanonicalBones));
+                    if (error != AnimationError.None)
+                    {
+                        Fault(entity, SampleFault, (int)error, 0);
+                        return;
+                    }
+                }
+                Span<Pose> blended = stackalloc Pose[CanonicalBones];
+                Span<int> blendOrder = stackalloc int[SharedFamilyControl.MaxContributions];
+                var blend = CanonicalBlend.Evaluate(ordered, layers, decoded,
+                    default, default, reference, blended, blendOrder);
+                if (blend != AnimationError.None)
+                {
+                    Fault(entity, BlendFault, (int)blend, 0);
+                    return;
+                }
+                Span<Pose> retargeted = stackalloc Pose[boneCount];
+                var destination = retargeted;
+                Span<RigidPose> canonicalModel = stackalloc RigidPose[CanonicalBones];
+                Span<RigidPose> targetModel = stackalloc RigidPose[boneCount];
+                ref var tableLayout = ref table.Value.Value;
+                var binding = tableLayout.Binding;
+                if (family == binding.Target && boneCount == CanonicalBones)
+                {
+                    Span<int> rigParents = stackalloc int[CanonicalBones];
+                    for (var b = 0; b < boneCount; b++)
+                        rigParents[b] = rig.Bones[b].Parent;
+                    var identity = IdentityRetarget.Apply(family, binding.Target, rigParents, blended, targetModel, destination);
+                    if (identity != AnimationError.None)
+                    {
+                        Fault(entity, IdentityFault, (int)identity, 0);
+                        return;
+                    }
+                }
+                else
+                {
+                    var rows = View(ref tableLayout.Rows);
+                    var remap = RetargetTable.ApplyWithTranslations(family, binding, canonical, blended, reference, rows, canonicalModel, targetModel, destination);
+                    if (remap != AnimationError.None)
+                    {
+                        Fault(entity, RemapFault, (int)remap, 0);
+                        return;
+                    }
+                }
+                var previous = previousContributions.Reinterpret<ClipContribution>().AsNativeArray().AsSpan();
+                var membershipChanged = !SameMembers(ordered, previous, tableChanged ? 0 : state.Frame.ContributionCount);
+                if (membershipChanged)
+                    clock.Continuity++;
+                var resuming = state.Resume != 0;
+                var pausedChange = advance == 0f && membershipChanged;
+                if (advance == 0f && !seek && !pausedChange && !resuming && !tableChanged && state.Frame.Initialized != 0)
+                {
+                    clockData = clock;
+                    return;
+                }
+                if (seek || pausedChange)
+                    clock.Tick++;
+                var frame = new AnimationFrame(clock.Tick, 0, clock.Continuity, clock.Seconds, advance, clock.Transition,
+                    seek || pausedChange ? FrameMode.Seek : FrameMode.Advance, 0.1f);
+                var poseFrame = resuming || tableChanged ? default : state.Frame;
+                Span<BoneFrameState> boneScratch = stackalloc BoneFrameState[boneCount];
+                Span<Pose> poseScratch = stackalloc Pose[boneCount];
+                Span<PoseVelocity> zeroVelocity = stackalloc PoseVelocity[boneCount];
+                zeroVelocity.Clear();
+                var smooth = TimelinePose.Evaluate(frame, ordered, layers, true, destination,
+                    zeroVelocity, ref poseFrame, boneStates.Reinterpret<BoneFrameState>().AsNativeArray().AsSpan(), boneScratch,
+                    previous, previousLayers.Reinterpret<LayerInput>().AsNativeArray().AsSpan(),
+                    committed.Reinterpret<Pose>().AsNativeArray().AsSpan(), poseScratch, out var action);
+                state.Active = active;
+                state.Action = action;
+                state.Smooth = smooth;
+                state.Stamp = Stamp;
+                state.Native = 1;
+                MarkManaged(ref state.Native);
+                if (smooth != AnimationError.None)
+                {
+                    Fault(entity, SmoothFault, (int)smooth, 0);
+                    return;
+                }
+                state.Table = table.Source;
+                state.Frame = poseFrame;
+                state.Resume = 0;
+                CommitSamples(contributions, sourceFor, samples.Slice(0, active));
+                var poses = committed.Reinterpret<Pose>().AsNativeArray();
+                for (var b = 0; hasBones && b < boneCount; b++)
+                {
+                    var boneEntity = bones[b].Value;
+                    if (!Transforms.HasComponent(boneEntity))
+                        continue;
+                    var pose = poses[b];
+                    var uniform = pose.Scale.X;
+                    Transforms[boneEntity] = LocalTransform.FromPositionRotationScale(
+                        Conversions.ToUnity(pose.Position), Conversions.ToUnity(pose.Rotation), uniform);
+                    if (PostTransforms.HasComponent(boneEntity))
+                        PostTransforms[boneEntity] = new PostTransformMatrix
+                        {
+                            Value = float4x4.Scale(uniform != 0f ? Conversions.ToUnity(pose.Scale) / uniform : 1f)
+                        };
+                }
+                clockData = clock;
+            }
+
+        }
+
+        [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
+        [WithAll(typeof(SharedTimeline), typeof(SharedCulled))]
+        [WithNone(typeof(ShapeDriven))]
+        partial struct CulledJob : IJobEntity
+        {
+            public float DeltaTime;
+
+            void Execute(in Rig rigReference, in SharedTableRef table, in DynamicBuffer<SharedClipAsset> clips, in DynamicBuffer<SharedClipLayoutRef> layouts,
+                ref DynamicBuffer<SharedContribution> contributions, ref SharedClock clockData, ref SharedPoseState state)
+            {
+                if (!rigReference.Value.IsCreated)
+                    return;
+                var boneCount = rigReference.Value.Value.Bones.Length;
+                if (boneCount <= 0 || boneCount > MaxRigBones)
+                    return;
+                var clock = clockData;
+                var advance = AdvanceClock(ref clock, DeltaTime, out var seek);
+                if (!table.Value.IsCreated)
+                    return;
+                if (!ActiveClipsAvailable(contributions, clips, layouts))
+                    return;
+                Span<ClipContribution> ordered = stackalloc ClipContribution[SharedFamilyControl.MaxContributions];
+                Span<int> sourceFor = stackalloc int[SharedFamilyControl.MaxContributions];
+                Span<double> samples = stackalloc double[SharedFamilyControl.MaxContributions];
+                var active = GatherContributions(contributions, layouts, clock, advance, seek, ordered, sourceFor, samples);
+                if (active > 0 && seek)
+                    clock.Tick++;
+                CommitSamples(contributions, sourceFor, samples.Slice(0, active));
+                state.Resume = 1;
+                clockData = clock;
+            }
         }
     }
 
@@ -460,123 +736,241 @@ namespace SA
     {
         const int MaxBones = 512;
 
-        EntityQuery skinQuery;
-        NativeArray<RigidPose> model;
-        NativeArray<Affine> affineModel;
-        NativeArray<Affine> bindMatrices;
-        NativeArray<Affine> palette;
-        NativeArray<float4x4> upload;
-        NativeArray<Pose> localPose;
-        NativeArray<int> parents;
+        PaletteStaging staging;
+        EntityQuery skins;
+        UnityEngine.GraphicsBuffer written;
+
+        internal int StagedMatrices { get; private set; }
+
+        internal int StagingCapacity => staging != null && staging.Matrices.IsCreated ? staging.Matrices.Length : 0;
+
+        internal int UploadCalls { get; private set; }
 
         protected override void OnCreate()
         {
-            skinQuery = GetEntityQuery(ComponentType.ReadOnly<Skin>(), ComponentType.ReadOnly<SkinBinding>());
-            model = new NativeArray<RigidPose>(MaxBones, Allocator.Persistent);
-            affineModel = new NativeArray<Affine>(MaxBones, Allocator.Persistent);
-            bindMatrices = new NativeArray<Affine>(MaxBones, Allocator.Persistent);
-            palette = new NativeArray<Affine>(MaxBones, Allocator.Persistent);
-            upload = new NativeArray<float4x4>(MaxBones, Allocator.Persistent);
-            localPose = new NativeArray<Pose>(MaxBones, Allocator.Persistent);
-            parents = new NativeArray<int>(MaxBones, Allocator.Persistent);
+            skins = GetEntityQuery(ComponentType.ReadOnly<Skin>(), ComponentType.ReadOnly<SkinBinding>());
+            staging = new PaletteStaging();
         }
 
         protected override void OnDestroy()
         {
-            model.Dispose();
-            affineModel.Dispose();
-            bindMatrices.Dispose();
-            palette.Dispose();
-            upload.Dispose();
-            localPose.Dispose();
-            parents.Dispose();
+            CompleteDependency();
+            staging.Dispose();
         }
 
         protected override void OnUpdate()
         {
+            StagedMatrices = 0;
+            UploadCalls = 0;
             var skinning = World.GetExistingSystemManaged<SkinningSystem>();
             if (skinning == null)
                 return;
             var matrices = skinning.SkinMatrixBuffer;
             if (matrices == null)
                 return;
-            var skins = skinQuery.ToEntityArray(Allocator.Temp);
-            foreach (var skinEntity in skins)
+            var count = skins.CalculateEntityCount();
+            if (count == 0)
+                return;
+            staging.Begin(count);
+            var everything = skinning.LayoutChanged || !ReferenceEquals(written, matrices);
+            written = matrices;
+            var rigs = SystemAPI.GetComponentLookup<Rig>(true);
+            var bones = SystemAPI.GetBufferLookup<BoneEntity>(true);
+            Dependency = new MeasureJob
             {
-                if (!RouteSkin(skinEntity, matrices))
-                    continue;
-            }
-            skins.Dispose();
+                Timelines = SystemAPI.GetComponentLookup<SharedTimeline>(true),
+                Shaped = SystemAPI.GetComponentLookup<ShapeDriven>(true),
+                Culled = SystemAPI.GetComponentLookup<SharedCulled>(true),
+                Everything = everything,
+                Rigs = rigs,
+                Bones = bones,
+                Limit = matrices.count,
+                Ranges = staging.Ranges.AsParallelWriter()
+            }.ScheduleParallel(skins, Dependency);
+            CompleteDependency();
+            StagedMatrices = staging.Arrange();
+            if (StagedMatrices == 0)
+                return;
+            Dependency = new PaletteJob
+            {
+                Rigs = rigs,
+                Bones = bones,
+                States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
+                Poses = SystemAPI.GetBufferLookup<SharedCommittedPose>(true),
+                Transforms = SystemAPI.GetComponentLookup<LocalTransform>(true),
+                Offsets = staging.Offsets,
+                Built = staging.Built,
+                Staging = staging.Matrices
+            }.ScheduleParallel(skins, Dependency);
+            CompleteDependency();
+            UploadCalls = staging.Upload(matrices);
         }
 
-        unsafe bool RouteSkin(Entity skinEntity, UnityEngine.GraphicsBuffer matrices)
+        [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
+        partial struct MeasureJob : IJobEntity
         {
-            var skin = EntityManager.GetComponentData<Skin>(skinEntity);
-            if (!skin.Value.IsCreated || !EntityManager.HasComponent<SharedTimeline>(skin.Rig))
-                return true;
-            if (EntityManager.HasComponent<ShapeDriven>(skin.Rig))
-                return true;
-            if (!EntityManager.HasBuffer<BoneEntity>(skin.Rig))
-                return true;
-            var binding = EntityManager.GetComponentData<SkinBinding>(skinEntity);
-            if (binding.MatrixBase == 0)
-                return true;
-            ref var blob = ref skin.Value.Value;
-            var boneCount = blob.Bones.Length;
-            if (boneCount <= 0 || boneCount > MaxBones)
-                return true;
-            var rigBones = EntityManager.GetBuffer<BoneEntity>(skin.Rig);
-            if (rigBones.Length <= 0 || rigBones.Length > MaxBones)
-                return true;
-            var rigReference = EntityManager.GetComponentData<Rig>(skin.Rig);
-            if (!rigReference.Value.IsCreated || rigReference.Value.Value.Bones.Length != rigBones.Length)
-                return true;
-            for (var b = 0; b < rigBones.Length; b++)
+            [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
+            [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
+            [ReadOnly] public ComponentLookup<SharedCulled> Culled;
+            [ReadOnly] public ComponentLookup<Rig> Rigs;
+            [ReadOnly] public BufferLookup<BoneEntity> Bones;
+            public bool Everything;
+            public int Limit;
+            public NativeList<PaletteRange>.ParallelWriter Ranges;
+
+            void Execute([EntityIndexInQuery] int index, in Skin skin, in SkinBinding binding)
             {
-                if (!EntityManager.HasComponent<LocalTransform>(rigBones[b].Value))
-                    return true;
-                var transform = EntityManager.GetComponentData<LocalTransform>(rigBones[b].Value);
-                localPose[b] = new Pose
+                if (!skin.Value.IsCreated || !Timelines.HasComponent(skin.Rig))
+                    return;
+                if (Shaped.HasComponent(skin.Rig))
+                    return;
+                if (!Everything && Culled.HasComponent(skin.Rig) && Culled.IsComponentEnabled(skin.Rig))
+                    return;
+                if (!Rigs.HasComponent(skin.Rig))
+                    return;
+                ref var blob = ref skin.Value.Value;
+                var boneCount = blob.Bones.Length;
+                if (boneCount <= 0 || boneCount > MaxBones || blob.Bindposes.Length != boneCount)
+                    return;
+                var rigReference = Rigs[skin.Rig];
+                if (!rigReference.Value.IsCreated)
+                    return;
+                var rigCount = rigReference.Value.Value.Bones.Length;
+                if (rigCount <= 0 || rigCount > MaxBones)
+                    return;
+                if (Bones.TryGetBuffer(skin.Rig, out var bones) && bones.Length != rigCount)
+                    return;
+                var start = (int)binding.MatrixBase;
+                if (start <= 0 || start > Limit - boneCount)
+                    return;
+                Ranges.AddNoResize(new PaletteRange { Start = start, Count = boneCount, Index = index });
+            }
+        }
+
+        [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
+        unsafe partial struct PaletteJob : IJobEntity
+        {
+            [ReadOnly] public ComponentLookup<Rig> Rigs;
+            [ReadOnly] public BufferLookup<BoneEntity> Bones;
+            [ReadOnly] public ComponentLookup<SharedPoseState> States;
+            [ReadOnly] public BufferLookup<SharedCommittedPose> Poses;
+            [ReadOnly] public ComponentLookup<LocalTransform> Transforms;
+            [ReadOnly] public NativeArray<int> Offsets;
+            [NativeDisableParallelForRestriction] public NativeArray<byte> Built;
+            [NativeDisableParallelForRestriction] public NativeArray<float4x4> Staging;
+
+            void Execute([EntityIndexInQuery] int index, in Skin skin)
+            {
+                var offset = Offsets[index];
+                if (offset < 0)
+                    return;
+                ref var blob = ref skin.Value.Value;
+                var boneCount = blob.Bones.Length;
+                var rigReference = Rigs[skin.Rig];
+                ref var rig = ref rigReference.Value.Value;
+                var rigCount = rig.Bones.Length;
+                Span<Pose> localPose = stackalloc Pose[rigCount];
+                Span<int> parents = stackalloc int[rigCount];
+                for (var b = 0; b < rigCount; b++)
+                    parents[b] = rig.Bones[b].Parent;
+                var entities = Bones.TryGetBuffer(skin.Rig, out var rigBones);
+                if (entities)
                 {
-                    Position = Conversions.ToMotion(transform.Position),
-                    Rotation = Conversions.ToMotion(transform.Rotation),
-                    Scale = new Float3(transform.Scale, transform.Scale, transform.Scale)
-                };
-                parents[b] = rigReference.Value.Value.Bones[b].Parent;
+                    for (var b = 0; b < rigCount; b++)
+                    {
+                        if (!Transforms.TryGetComponent(rigBones[b].Value, out var transform))
+                            return;
+                        localPose[b] = new Pose
+                        {
+                            Position = Conversions.ToMotion(transform.Position),
+                            Rotation = Conversions.ToMotion(transform.Rotation),
+                            Scale = new Float3(transform.Scale, transform.Scale, transform.Scale)
+                        };
+                    }
+                }
+                else if (!Evaluated(skin.Rig, localPose))
+                    Rest(ref rig, localPose);
+                Span<Affine> palette = stackalloc Affine[boneCount];
+                var built = Build(ref blob, parents, localPose, palette);
+                if (!built && entities)
+                    return;
+                for (var b = 0; b < boneCount; b++)
+                {
+                    var joint = palette[b];
+                    Staging[offset + b] = built
+                        ? new float4x4(
+                            new float4(Conversions.ToUnity(joint.C0), 0f), new float4(Conversions.ToUnity(joint.C1), 0f),
+                            new float4(Conversions.ToUnity(joint.C2), 0f), new float4(Conversions.ToUnity(joint.C3), 1f))
+                        : GpuFrame.Identity;
+                }
+                Built[index] = 1;
             }
-            if (RigidMath.Model(parents.GetSubArray(0, rigBones.Length).AsSpan(), localPose.GetSubArray(0, rigBones.Length).AsSpan(), model.GetSubArray(0, rigBones.Length).AsSpan()) != AnimationError.None)
-                return false;
-            for (var b = 0; b < rigBones.Length; b++)
-                affineModel[b] = ToAffine(model[b]);
-            for (var b = 0; b < boneCount; b++)
-                bindMatrices[b] = ToAffine(blob.Bindposes[b]);
-            var paletteToRig = new ReadOnlySpan<int>(blob.Bones.GetUnsafePtr(), boneCount);
-            var build = SkinPalette.Build(affineModel.GetSubArray(0, rigBones.Length).AsSpan(), paletteToRig,
-                bindMatrices.GetSubArray(0, boneCount).AsSpan(), ToAffine(blob.MeshFromRig), palette.GetSubArray(0, boneCount).AsSpan());
-            if (build != AnimationError.None)
-                return false;
-            for (var b = 0; b < boneCount; b++)
+
+            bool Evaluated(Entity rig, Span<Pose> local)
             {
-                var joint = palette[b];
-                upload[b] = new float4x4(new float4(Conversions.ToUnity(joint.C0), 0f), new float4(Conversions.ToUnity(joint.C1), 0f), new float4(Conversions.ToUnity(joint.C2), 0f), new float4(Conversions.ToUnity(joint.C3), 1f));
+                if (!States.TryGetComponent(rig, out var state) || state.Frame.Initialized == 0)
+                    return false;
+                if (!Poses.TryGetBuffer(rig, out var committed) || committed.Length != local.Length)
+                    return false;
+                for (var b = 0; b < local.Length; b++)
+                {
+                    var pose = committed[b].Value;
+                    local[b] = new Pose
+                    {
+                        Position = pose.Position,
+                        Rotation = pose.Rotation,
+                        Scale = new Float3(pose.Scale.X, pose.Scale.X, pose.Scale.X)
+                    };
+                }
+                return true;
             }
-            matrices.SetData(upload, 0, (int)binding.MatrixBase, boneCount);
-            return true;
-        }
 
-        static Affine ToAffine(in RigidPose pose)
-        {
-            var x = Quaternion.Rotate(pose.Rotation, new Float3(1f, 0f, 0f));
-            var y = Quaternion.Rotate(pose.Rotation, new Float3(0f, 1f, 0f));
-            var z = Quaternion.Rotate(pose.Rotation, new Float3(0f, 0f, 1f));
-            return new Affine(x, y, z, pose.Position);
-        }
+            static void Rest(ref RigBlob rig, Span<Pose> local)
+            {
+                for (var b = 0; b < local.Length; b++)
+                {
+                    var rest = rig.Bones[b].Rest;
+                    local[b] = new Pose
+                    {
+                        Position = Conversions.ToMotion(rest.Position),
+                        Rotation = Conversions.ToMotion(rest.Rotation),
+                        Scale = new Float3(rest.Scale.x, rest.Scale.x, rest.Scale.x)
+                    };
+                }
+            }
 
-        static Affine ToAffine(in float3x4 matrix)
-        {
-            return new Affine(
-                Conversions.ToMotion(matrix.c0), Conversions.ToMotion(matrix.c1),
-                Conversions.ToMotion(matrix.c2), Conversions.ToMotion(matrix.c3));
+            static bool Build(ref SkinBlob blob, ReadOnlySpan<int> parents, ReadOnlySpan<Pose> localPose, Span<Affine> palette)
+            {
+                var rigCount = parents.Length;
+                var boneCount = palette.Length;
+                Span<RigidPose> model = stackalloc RigidPose[rigCount];
+                if (RigidMath.Model(parents, localPose, model) != AnimationError.None)
+                    return false;
+                Span<Affine> affineModel = stackalloc Affine[rigCount];
+                for (var b = 0; b < rigCount; b++)
+                    affineModel[b] = ToAffine(model[b]);
+                Span<Affine> bindMatrices = stackalloc Affine[boneCount];
+                for (var b = 0; b < boneCount; b++)
+                    bindMatrices[b] = ToAffine(blob.Bindposes[b]);
+                var paletteToRig = new ReadOnlySpan<int>(blob.Bones.GetUnsafePtr(), boneCount);
+                return SkinPalette.Build(affineModel, paletteToRig, bindMatrices, ToAffine(blob.MeshFromRig), palette)
+                    == AnimationError.None;
+            }
+
+            static Affine ToAffine(in RigidPose pose)
+            {
+                var x = Quaternion.Rotate(pose.Rotation, new Float3(1f, 0f, 0f));
+                var y = Quaternion.Rotate(pose.Rotation, new Float3(0f, 1f, 0f));
+                var z = Quaternion.Rotate(pose.Rotation, new Float3(0f, 0f, 1f));
+                return new Affine(x, y, z, pose.Position);
+            }
+
+            static Affine ToAffine(in float3x4 matrix)
+            {
+                return new Affine(
+                    Conversions.ToMotion(matrix.c0), Conversions.ToMotion(matrix.c1),
+                    Conversions.ToMotion(matrix.c2), Conversions.ToMotion(matrix.c3));
+            }
         }
     }
 }

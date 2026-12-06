@@ -1,6 +1,6 @@
 {
   "name": "com.sa.unity",
-  "version": "0.3.9",
+  "version": "0.4.0",
   "displayName": "SA - Simple Animation",
   "description": "Skeletal animation for unmanaged ECS: clip playback and blending with a CPU engine for bone entities and a GPU compute engine. No state machines, no parameters.",
   "unity": "7000.0",
@@ -16,7 +16,7 @@
     "name": "SA"
   },
   "dependencies": {
-    "com.sa.motion.unity": "0.1.1",
+    "com.sa.motion.unity": "0.1.2",
     "com.unity.entities": "6.7.0",
     "com.unity.entities.graphics": "6.7.0",
     "com.unity.nuget.newtonsoft-json": "3.2.1"

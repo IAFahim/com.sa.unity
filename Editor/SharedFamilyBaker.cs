@@ -631,6 +631,11 @@ namespace SA.Editor
                 Debug.LogError("SA: " + authoring.name + " at '" + AssetPath(authoring) + "': no RigAuthoring found. Fix: add RigAuthoring to the same GameObject, then rebake.", authoring);
                 return;
             }
+            if (authoring.Bones == SharedBones.PoseOnly && rig.gameObject != authoring.gameObject)
+            {
+                Debug.LogError("SA: " + authoring.name + " uses PoseOnly. Put SharedFamilyAuthoring on the same GameObject as its RigAuthoring, then rebake.", authoring);
+                return;
+            }
             var clips = new List<AnimationClip>();
             if (authoring.Clips.Count > 0)
             {
@@ -715,6 +720,8 @@ namespace SA.Editor
             AddComponent<SharedTimeline>(entity);
             AddComponent(entity, new SharedRig { NameHash = RigBuilder.Hash(authoring.name) });
             AddComponent(entity, new SharedRetarget { Value = table });
+            AddComponent<SharedCulled>(entity);
+            SetComponentEnabled<SharedCulled>(entity, false);
             AddComponent(entity, new SharedClock
             {
                 Seconds = 0.0,

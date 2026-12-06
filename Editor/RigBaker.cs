@@ -56,6 +56,10 @@ namespace SA.Editor
             var features = authoring.GetComponents<ICpuPoseFeature>();
             foreach (var feature in features)
                 DependsOn((UnityEngine.Object)feature);
+            var family = GetComponent<SharedFamilyAuthoring>();
+            if (family != null)
+                DependsOn(family);
+            var poseOnly = family != null && family.Bones == SharedBones.PoseOnly && (family.Rig == null || family.Rig == authoring);
             var errors = new List<string>();
             var clips = new List<AnimationClip>();
             foreach (var clip in AnimationDiscovery.Clips(authoring))
@@ -129,6 +133,22 @@ namespace SA.Editor
                                 errors.Add($"renderer '{renderer.name}' sits under bone '{t.name}'. GPU rigs cannot carry rigid attachments; use Engine.Cpu or skin it.");
                                 break;
                             }
+            if (poseOnly)
+            {
+                const string fix = " Set Bones to Entities on SharedFamilyAuthoring";
+                if (authoring.FootIK)
+                    errors.Add("Bones is PoseOnly, but planting feet on the ground moves bone entities." + fix + ", or turn foot planting off.");
+                foreach (var feature in features)
+                    errors.Add($"Bones is PoseOnly, but '{feature.GetType().Name}' moves bone entities." + fix + ", or remove that component.");
+                foreach (var renderer in GetComponentsInChildren<Renderer>())
+                    if (RigBuilder.InRig(root, renderer.transform) && Draws(renderer))
+                        for (var t = renderer.transform; t != null && t != root; t = t.parent)
+                            if (skeletonSet.Contains(t))
+                            {
+                                errors.Add($"Bones is PoseOnly, but renderer '{renderer.name}' sits under bone '{t.name}' and needs that bone entity to carry it." + fix + ", or skin the renderer.");
+                                break;
+                            }
+            }
 
             foreach (var clip in clips)
                 if (!RigBuilder.FitsClipBudget(clip, authoring.SampleRate, skeleton.Count))
@@ -227,23 +247,24 @@ namespace SA.Editor
                 keptForSkins.Add(skinAuth.transform);
             var boneEntities = new NativeArray<Entity>(skeleton.Count, Allocator.Temp);
             for (var b = 0; b < skeleton.Count; b++)
-                boneEntities[b] = GetEntity(skeleton[b], cpu || keptForSkins.Contains(skeleton[b]) ? TransformUsageFlags.Dynamic : TransformUsageFlags.None);
+                boneEntities[b] = GetEntity(skeleton[b], (cpu && !poseOnly) || keptForSkins.Contains(skeleton[b]) ? TransformUsageFlags.Dynamic : TransformUsageFlags.None);
             if (cpu)
-            {
                 AddComponent<CpuEngine>(entity);
+            if (cpu && !poseOnly)
+            {
                 var bones = AddBuffer<BoneEntity>(entity);
                 foreach (var bone in boneEntities)
                     bones.Add(new BoneEntity { Value = bone });
                 if (authoring.Inertialize)
                     AddBuffer<BoneTransition>(entity).Resize(boneEntities.Length, NativeArrayOptions.ClearMemory);
             }
-            else if (authoring.Inertialize)
+            else if (!poseOnly && authoring.Inertialize)
             {
                 AddBuffer<GpuBoneTransition>(entity).Resize(boneEntities.Length, NativeArrayOptions.ClearMemory);
                 AddBuffer<RecentClipState>(entity);
                 AddComponent<RecentFrames>(entity);
             }
-            if (authoring.Inertialize)
+            if (!poseOnly && authoring.Inertialize)
                 AddBuffer<TransitionIntent>(entity);
             var baked = AddBuffer<BakedBone>(entity);
             for (var b = 0; b < boneEntities.Length; b++)
@@ -316,12 +337,12 @@ namespace SA.Editor
             var commands = new EntityCommandBuffer(Allocator.Temp);
             foreach (var (bones, bakedSkins, entity) in SystemAPI.Query<DynamicBuffer<BakedBone>, DynamicBuffer<BakedSkin>>().WithEntityAccess().WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
             {
-                var cpu = EntityManager.HasComponent<CpuEngine>(entity);
+                var kept = EntityManager.HasComponent<CpuEngine>(entity) && EntityManager.HasBuffer<BoneEntity>(entity);
                 foreach (var bone in bones)
                 {
                     if (!EntityManager.Exists(bone.Value))
                         continue;
-                    if (cpu)
+                    if (kept)
                     {
                         commands.AddComponent<PoseDriven>(bone.Value);
                         continue;
