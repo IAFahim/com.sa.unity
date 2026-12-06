@@ -614,6 +614,91 @@ namespace SA.Tests
         }
 
         [Test]
+        public void NewOwnedRigsInSeveralChunksPrepareAndEvaluateTheSamePose()
+        {
+            using var scene = Scene(false);
+            var manager = scene.Stage.World.EntityManager;
+            var source = scene.Stage.Rigs[1];
+            using var copies = new NativeArray<Entity>(200, Allocator.Temp);
+            manager.Instantiate(source, copies);
+            scene.Step(0f);
+            using var expected = manager.GetBuffer<ShapeDisplayedPose>(source, true).ToNativeArray(Allocator.Temp);
+            Assert.AreEqual(Canonical, expected.Length);
+            foreach (var copy in copies)
+            {
+                Assert.IsFalse(scene.Timeline.UsesSerialBoneWrites(copy));
+                Assert.AreEqual(1, manager.GetComponentData<ShapePoseState>(copy).Frame.Motion.Initialized);
+                var actual = manager.GetBuffer<ShapeDisplayedPose>(copy, true);
+                for (var bone = 0; bone < expected.Length; bone++)
+                    Assert.AreEqual(expected[bone].Value, actual[bone].Value);
+            }
+        }
+
+        [Test]
+        public void AReenabledShapedRigResolvesTheClipReplacedWhileDisabled()
+        {
+            using var scene = Scene(false);
+            var manager = scene.Stage.World.EntityManager;
+            var rig = scene.Stage.Rigs[0];
+            scene.Step(0f);
+            var previous = manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value;
+            manager.SetEnabled(rig, false);
+            var next = SharedFamilyJobTests.Clip(scene.Stage, SharedFamilyBake.CanonicalReferencePoses(), 25, 1.5, 0.9f, 2.4);
+            var clips = manager.GetBuffer<SharedClipAsset>(rig);
+            clips[0] = new SharedClipAsset { Value = next };
+            for (var i = 0; i < 3; i++)
+                scene.Step(1f / 60f);
+            Assert.AreEqual(previous, manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value);
+            manager.SetEnabled(rig, true);
+            scene.Step(1f / 60f);
+            var current = manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value;
+            Assert.AreNotEqual(previous, current);
+            Assert.AreEqual(1.5, current.Value.Duration);
+        }
+
+        [Test]
+        public void ShapedRigsThatShareBonesUseSerialEvaluation()
+        {
+            using var scene = Scene(false);
+            var manager = scene.Stage.World.EntityManager;
+            var owner = scene.Stage.Rigs[0];
+            var independent = scene.Stage.Rigs[1];
+            var borrower = scene.Stage.Rigs[2];
+            scene.Step(0f);
+            var bone = manager.GetBuffer<BoneEntity>(owner, true)[2];
+            var bones = manager.GetBuffer<BoneEntity>(borrower);
+            bones[2] = bone;
+            scene.Step(1f / 60f);
+            Assert.IsTrue(scene.Timeline.UsesSerialBoneWrites(owner));
+            Assert.IsTrue(scene.Timeline.UsesSerialBoneWrites(borrower));
+            Assert.IsFalse(scene.Timeline.UsesSerialBoneWrites(independent));
+            Assert.AreEqual(1, manager.GetComponentData<ShapePoseState>(borrower).Frame.Motion.Initialized);
+        }
+
+        [Test]
+        public void SharedLayoutsSurviveUntilTheirLastShapedConsumerUnloads()
+        {
+            using var scene = Scene(false);
+            var manager = scene.Stage.World.EntityManager;
+            var shared = scene.Stage.Rigs[0];
+            var shaped = scene.Stage.Rigs[2];
+            manager.RemoveComponent<ShapeDriven>(shared);
+            scene.Step(0f);
+            Assert.AreEqual((2, 2), scene.Stage.System.CachedLayouts);
+            Assert.AreEqual(manager.GetBuffer<SharedClipLayoutRef>(shared, true)[0].Value,
+                manager.GetBuffer<SharedClipLayoutRef>(shaped, true)[0].Value);
+            manager.DestroyEntity(shared);
+            scene.Step(1f / 60f);
+            Assert.AreEqual((2, 2), scene.Stage.System.CachedLayouts);
+            manager.DestroyEntity(shaped);
+            scene.Step(1f / 60f);
+            Assert.AreEqual((2, 1), scene.Stage.System.CachedLayouts);
+            manager.DestroyEntity(scene.Stage.Rigs[1]);
+            scene.Step(1f / 60f);
+            Assert.AreEqual((0, 0), scene.Stage.System.CachedLayouts);
+        }
+
+        [Test]
         [Explicit("Prints the cost of ShapeTimelineSystem and ShapeSkinPaletteSystem for 300 shaped rigs of 56 bones")]
         public void CostOfTheShapeSystemsPerRig()
         {

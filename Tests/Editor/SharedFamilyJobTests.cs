@@ -163,6 +163,13 @@ namespace SA.Tests
                 manager.SetComponentData(bone, LocalTransform.FromPositionRotationScale(float3.zero, quaternion.identity, 1f));
                 manager.GetBuffer<BoneEntity>(entity).Add(new BoneEntity { Value = bone });
             }
+            if (entities)
+            {
+                var linked = manager.AddBuffer<LinkedEntityGroup>(entity);
+                linked.Add(new LinkedEntityGroup { Value = entity });
+                foreach (var bone in manager.GetBuffer<BoneEntity>(entity, true))
+                    linked.Add(new LinkedEntityGroup { Value = bone.Value });
+            }
             stage.Rigs.Add(entity);
             return entity;
         }
@@ -485,6 +492,7 @@ namespace SA.Tests
                 var expected = manager.GetBuffer<BoneEntity>(stage.Rigs[0]).ToNativeArray(Allocator.Temp);
                 for (var i = 1; i < count; i++)
                 {
+                    Assert.IsFalse(stage.System.UsesSerialBoneWrites(stage.Rigs[i]));
                     var bones = manager.GetBuffer<BoneEntity>(stage.Rigs[i]).ToNativeArray(Allocator.Temp);
                     for (var b = 0; b < bones.Length; b++)
                     {
@@ -538,6 +546,110 @@ namespace SA.Tests
                 var turned = math.degrees(2f * math.acos(math.min(1f, math.abs(math.dot(before.value, after.value)))));
                 Assert.Greater(turned, 1f, "the added clip did not move the spine");
             }
+        }
+
+        [Test]
+        public void AReenabledRigResolvesTheClipReplacedWhileDisabled()
+        {
+            using var stage = Scene();
+            var manager = stage.World.EntityManager;
+            var rig = stage.Rigs[0];
+            stage.Step(0f);
+            var previous = manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value;
+            manager.SetEnabled(rig, false);
+            var replacement = Clip(stage, SharedFamilyBake.CanonicalReferencePoses(), 25, 1.5, 0.9f, 2.4);
+            var clips = manager.GetBuffer<SharedClipAsset>(rig);
+            clips[0] = new SharedClipAsset { Value = replacement };
+            for (var i = 0; i < 3; i++)
+                stage.Step(1f / 60f);
+            Assert.AreEqual(previous, manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value);
+            manager.SetEnabled(rig, true);
+            stage.Step(1f / 60f);
+            var current = manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value;
+            Assert.AreNotEqual(previous, current);
+            Assert.AreEqual(1.5, current.Value.Duration);
+        }
+
+        [Test]
+        public void BorrowersAndOwnersOfSharedBonesUseSerialEvaluation()
+        {
+            using var stage = Scene();
+            var manager = stage.World.EntityManager;
+            var owner = stage.Rigs[0];
+            var independent = stage.Rigs[1];
+            var borrower = stage.Rigs[2];
+            stage.Step(0f);
+            var owned = manager.GetBuffer<BoneEntity>(owner, true)[2];
+            var original = manager.GetBuffer<BoneEntity>(borrower, true)[2];
+            var borrowerBones = manager.GetBuffer<BoneEntity>(borrower);
+            borrowerBones[2] = owned;
+            var detached = manager.Instantiate(owner);
+            manager.GetBuffer<LinkedEntityGroup>(detached).ResizeUninitialized(1);
+            stage.Step(1f / 60f);
+            Assert.IsTrue(stage.System.UsesSerialBoneWrites(owner));
+            Assert.IsTrue(stage.System.UsesSerialBoneWrites(borrower));
+            Assert.IsTrue(stage.System.UsesSerialBoneWrites(detached));
+            Assert.IsFalse(stage.System.UsesSerialBoneWrites(independent));
+            var pose = manager.GetComponentData<LocalTransform>(owned.Value);
+            var ownerPose = manager.GetBuffer<SharedCommittedPose>(owner, true)[2].Value;
+            var borrowerPose = manager.GetBuffer<SharedCommittedPose>(borrower, true)[2].Value;
+            Assert.AreNotEqual(ownerPose.Rotation, borrowerPose.Rotation);
+            Assert.IsTrue(pose.Rotation.value.Equals(new float4(ownerPose.Rotation.X, ownerPose.Rotation.Y, ownerPose.Rotation.Z, ownerPose.Rotation.W))
+                || pose.Rotation.value.Equals(new float4(borrowerPose.Rotation.X, borrowerPose.Rotation.Y, borrowerPose.Rotation.Z, borrowerPose.Rotation.W)));
+            borrowerBones = manager.GetBuffer<BoneEntity>(borrower);
+            borrowerBones[2] = original;
+            stage.Step(1f / 60f);
+            Assert.IsFalse(stage.System.UsesSerialBoneWrites(owner));
+            Assert.IsFalse(stage.System.UsesSerialBoneWrites(borrower));
+            Assert.IsTrue(stage.System.UsesSerialBoneWrites(detached));
+        }
+
+        [Test]
+        public void AValidReplacementCanReuseTheArtifactIdOfARejectedClip()
+        {
+            using var stage = Scene();
+            var manager = stage.World.EntityManager;
+            var rig = stage.Rigs[0];
+            var valid = Clip(stage, SharedFamilyBake.CanonicalReferencePoses(), 25, 1.5, 0.9f, 2.4);
+            using var builder = new BlobBuilder(Allocator.Temp);
+            ref var invalid = ref builder.ConstructRoot<SharedClipData>();
+            invalid.Artifact = valid.Value.Artifact;
+            invalid.Family = valid.Value.Family;
+            invalid.BoneCount = Canonical;
+            builder.Allocate(ref invalid.Bytes, 1)[0] = 0;
+            var rejected = builder.CreateBlobAssetReference<SharedClipData>(Allocator.Persistent);
+            stage.Clips.Add(rejected);
+            var clips = manager.GetBuffer<SharedClipAsset>(rig);
+            clips[0] = new SharedClipAsset { Value = rejected };
+            stage.Step(0f);
+            Assert.IsFalse(manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value.IsCreated);
+            Assert.AreEqual(0, manager.GetComponentData<SharedPoseState>(rig).Frame.Initialized);
+            clips = manager.GetBuffer<SharedClipAsset>(rig);
+            clips[0] = new SharedClipAsset { Value = valid };
+            stage.Step(1f / 60f);
+            Assert.IsTrue(manager.GetBuffer<SharedClipLayoutRef>(rig, true)[0].Value.IsCreated);
+            Assert.AreEqual(1, manager.GetComponentData<SharedPoseState>(rig).Frame.Initialized);
+        }
+
+        [Test]
+        public void LayoutsOutliveIndividualConsumersAndAreReleasedAfterTheLastOne()
+        {
+            using var stage = Scene();
+            var manager = stage.World.EntityManager;
+            stage.Step(0f);
+            var shared = manager.GetBuffer<SharedClipLayoutRef>(stage.Rigs[0], true)[0].Value;
+            Assert.AreEqual(shared, manager.GetBuffer<SharedClipLayoutRef>(stage.Rigs[2], true)[0].Value);
+            Assert.AreEqual((3, 2), stage.System.CachedLayouts);
+            manager.DestroyEntity(stage.Rigs[0]);
+            stage.Step(1f / 60f);
+            Assert.AreEqual((3, 2), stage.System.CachedLayouts);
+            Assert.AreEqual(shared, manager.GetBuffer<SharedClipLayoutRef>(stage.Rigs[2], true)[0].Value);
+            manager.DestroyEntity(stage.Rigs[2]);
+            stage.Step(1f / 60f);
+            Assert.AreEqual((2, 1), stage.System.CachedLayouts);
+            manager.DestroyEntity(stage.Rigs[1]);
+            stage.Step(1f / 60f);
+            Assert.AreEqual((0, 0), stage.System.CachedLayouts);
         }
 
         [Test]

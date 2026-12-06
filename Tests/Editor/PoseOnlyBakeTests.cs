@@ -124,7 +124,10 @@ namespace SA.Tests
                 if (bone != armature)
                     bones.Add(bone);
             var holder = new GameObject("Skin");
-            holder.transform.SetParent(root.transform, false);
+            holder.transform.SetParent(lookup["RightHand"], false);
+            holder.transform.localPosition = new Vector3(0.12f, -0.05f, 0.2f);
+            holder.transform.localRotation = Quaternion.Euler(20f, 40f, -10f);
+            holder.transform.localScale = new Vector3(1f, 0.8f, 1.2f);
             if (mesh == null)
             {
                 mesh = SkinMesh(holder.transform, bones.ToArray());
@@ -239,7 +242,10 @@ namespace SA.Tests
             Mesh mesh = null;
             AnimationClip clip = null;
             SceneManager.MoveGameObjectToScene(Character(WithBones, SharedBones.Entities, ref mesh, material, ref clip, false), scene);
-            SceneManager.MoveGameObjectToScene(Character(PoseOnly, SharedBones.PoseOnly, ref mesh, material, ref clip, false), scene);
+            var poseOnly = Character(PoseOnly, SharedBones.PoseOnly, ref mesh, material, ref clip, false);
+            var renderTransform = poseOnly.GetComponentInChildren<SkinAuthoring>().transform;
+            float4x4 rigFromMesh = poseOnly.transform.worldToLocalMatrix * renderTransform.localToWorldMatrix;
+            SceneManager.MoveGameObjectToScene(poseOnly, scene);
             SceneManager.MoveGameObjectToScene(Character(Attached, SharedBones.PoseOnly, ref mesh, material, ref clip, true), scene);
             var path = Folder + "/Sub.unity";
             Assert.IsTrue(EditorSceneManager.SaveScene(scene, path), "the sub scene was not saved");
@@ -258,7 +264,7 @@ namespace SA.Tests
                 }
                 world.Update();
                 world.EntityManager.CompleteAllTrackedJobs();
-                Check(world);
+                Check(world, rigFromMesh);
             }
             finally
             {
@@ -266,7 +272,7 @@ namespace SA.Tests
             }
         }
 
-        static void Check(World world)
+        static void Check(World world, float4x4 rigFromMesh)
         {
             {
                 var manager = world.EntityManager;
@@ -295,6 +301,12 @@ namespace SA.Tests
                 var skinPoseOnly = SkinOf(manager, poseOnly);
                 Assert.AreNotEqual(Entity.Null, skinWithBones, "the skin of the character with bone entities was not baked");
                 Assert.AreNotEqual(Entity.Null, skinPoseOnly, "the skin of the character without bone entities was not baked");
+                Assert.AreEqual(poseOnly, manager.GetComponentData<Parent>(skinPoseOnly).Value);
+                var skinLocal = manager.GetComponentData<LocalTransform>(skinPoseOnly).ToMatrix();
+                var skinPost = manager.GetComponentData<PostTransformMatrix>(skinPoseOnly).Value;
+                var actual = math.mul(skinLocal, skinPost);
+                for (var column = 0; column < 4; column++)
+                    Assert.Less(math.cmax(math.abs(rigFromMesh[column] - actual[column])), 1e-6f);
                 var pose = world.GetOrCreateSystemManaged<SharedFamilySystem>();
                 var skinning = world.GetOrCreateSystemManaged<SkinningSystem>();
                 var palette = world.GetOrCreateSystemManaged<SharedFamilyPaletteSystem>();

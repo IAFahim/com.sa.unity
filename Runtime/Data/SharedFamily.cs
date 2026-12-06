@@ -119,6 +119,7 @@ namespace SA
         public AnimationError Smooth;
         public byte Native;
         public byte Resume;
+        public byte Culled;
     }
 
     [InternalBufferCapacity(0)]

@@ -77,6 +77,7 @@ namespace SA
             using (RegisterMarker.Auto())
                 Register();
 
+            var sharedStates = GetComponentLookup<SharedPoseState>(true);
             var rigCounts = new NativeArray<RigTally>(rigs.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);
             var skinCounts = new NativeArray<int2>(skins.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);
             var totals = new NativeArray<int>(7, Allocator.TempJob);
@@ -141,7 +142,7 @@ namespace SA
                     Slots = GetComponentLookup<PoseSlot>(true),
                     Shaped = GetComponentLookup<ShapeDriven>(true),
                     Timelines = GetComponentLookup<SharedTimeline>(true),
-                    Culled = GetComponentLookup<SharedCulled>(true),
+                    SharedStates = sharedStates,
                     BoneEntities = GetBufferLookup<BoneEntity>(true),
                     Moved = moved,
                     Records = pipeline.Registry.Skins,
@@ -436,7 +437,7 @@ namespace SA
             [ReadOnly] public ComponentLookup<PoseSlot> Slots;
             [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
             [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
-            [ReadOnly] public ComponentLookup<SharedCulled> Culled;
+            [ReadOnly] public ComponentLookup<SharedPoseState> SharedStates;
             [ReadOnly] public BufferLookup<BoneEntity> BoneEntities;
             [NativeDisableParallelForRestriction] public NativeArray<byte> Moved;
             [ReadOnly] public NativeHashMap<Hash128, int3> Records;
@@ -469,7 +470,7 @@ namespace SA
                         {
                             var outputBase = (uint)(MatrixOffset + at.y);
                             binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = (uint)(InfluenceOffset + record.y) };
-                            var culled = shared && Culled.HasComponent(skin.Rig) && Culled.IsComponentEnabled(skin.Rig);
+                            var culled = shared && SharedStates.TryGetComponent(skin.Rig, out var state) && state.Culled != 0;
                             if (!poseOnly && !culled && !Shaped.HasComponent(skin.Rig))
                                 job = new GpuSkinJob { Skin = (uint)record.x, PoseBase = (uint)slot.Base, OutputBase = outputBase };
                         }

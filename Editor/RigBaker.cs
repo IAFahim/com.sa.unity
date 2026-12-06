@@ -23,6 +23,8 @@ namespace SA.Editor
         public Entity Renderer;
         public BlobAssetReference<SkinBlob> Skin;
         public AABB Bounds;
+        public float4x4 RigFromMesh;
+        public bool Reparent;
     }
 
     internal class RigBaker : Baker<RigAuthoring>
@@ -141,7 +143,8 @@ namespace SA.Editor
                 foreach (var feature in features)
                     errors.Add($"Bones is PoseOnly, but '{feature.GetType().Name}' moves bone entities." + fix + ", or remove that component.");
                 foreach (var renderer in GetComponentsInChildren<Renderer>())
-                    if (RigBuilder.InRig(root, renderer.transform) && Draws(renderer))
+                    if (RigBuilder.InRig(root, renderer.transform) && Draws(renderer)
+                        && (!renderer.TryGetComponent<SkinAuthoring>(out var binding) || binding.Rig != authoring))
                         for (var t = renderer.transform; t != null && t != root; t = t.parent)
                             if (skeletonSet.Contains(t))
                             {
@@ -278,7 +281,9 @@ namespace SA.Editor
             var skinEntries = new List<BakedSkin>();
             for (var i = 0; i < skins.Count; i++)
             {
-                var meshFromRig = RigBuilder.MeshFromRig(root, skins[i].transform);
+                var renderer = skins[i].transform;
+                var reparent = poseOnly && renderer != root && renderer.parent != root;
+                var meshFromRig = RigBuilder.MeshFromRig(root, renderer);
                 var skinId = RigBuilder.SkinId(meshes[i], rigId, meshFromRig, skins[i].Bones, root);
                 if (!TryGetBlobAssetReference(skinId, out BlobAssetReference<SkinBlob> skin))
                 {
@@ -287,8 +292,10 @@ namespace SA.Editor
                 }
                 skinEntries.Add(new BakedSkin
                 {
-                    Renderer = GetEntity(skins[i], TransformUsageFlags.Dynamic),
+                    Renderer = GetEntity(skins[i], reparent ? TransformUsageFlags.Dynamic | TransformUsageFlags.WorldSpace : TransformUsageFlags.Dynamic),
                     Skin = skin,
+                    RigFromMesh = reparent ? (float4x4)(root.worldToLocalMatrix * renderer.localToWorldMatrix) : default,
+                    Reparent = reparent,
                     Bounds = RigBuilder.SkinBounds(RigBuilder.ExpandedBounds(skins[i].LocalBounds, meshFromRig, minDelta, maxDelta),
                         meshes[i], ref skin.Value, translationLimits, scaleLimits)
                 });
@@ -369,6 +376,12 @@ namespace SA.Editor
         protected override void OnUpdate()
         {
             var commands = new EntityCommandBuffer(Allocator.Temp);
+            var postTransforms = new HashSet<Entity>();
+            foreach (var bones in SystemAPI.Query<DynamicBuffer<BakedBone>>().WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
+                foreach (var bone in bones)
+                    if (bone.NeedsPostTransform && EntityManager.Exists(bone.Value)
+                        && !EntityManager.HasComponent<PostTransformMatrix>(bone.Value) && postTransforms.Add(bone.Value))
+                        commands.AddComponent(bone.Value, new PostTransformMatrix { Value = float4x4.identity });
             foreach (var (skins, entity) in SystemAPI.Query<DynamicBuffer<BakedSkin>>().WithEntityAccess().WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
                 foreach (var skin in skins)
                 {
@@ -379,18 +392,24 @@ namespace SA.Editor
                         foreach (var additional in EntityManager.GetBuffer<AdditionalEntitiesBakingData>(skin.Renderer))
                             Bind(ref commands, additional.Value, skin, entity);
                 }
-            var postTransforms = new HashSet<Entity>();
-            foreach (var bones in SystemAPI.Query<DynamicBuffer<BakedBone>>().WithOptions(EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities))
-                foreach (var bone in bones)
-                    if (bone.NeedsPostTransform && EntityManager.Exists(bone.Value)
-                        && !EntityManager.HasComponent<PostTransformMatrix>(bone.Value) && postTransforms.Add(bone.Value))
-                        commands.AddComponent(bone.Value, new PostTransformMatrix { Value = float4x4.identity });
             commands.Playback(EntityManager);
+        }
+
+        static void Reparent(ref EntityCommandBuffer commands, Entity renderer, Entity rig, float4x4 rigFromMesh)
+        {
+            commands.AddComponent(renderer, new Parent { Value = rig });
+            commands.AddComponent(renderer, LocalTransform.FromPosition(rigFromMesh.c3.xyz));
+            rigFromMesh.c3 = new float4(0f, 0f, 0f, 1f);
+            commands.AddComponent(renderer, new PostTransformMatrix { Value = rigFromMesh });
         }
 
         void Bind(ref EntityCommandBuffer commands, Entity renderer, in BakedSkin skin, Entity rig)
         {
-            if (!EntityManager.Exists(renderer) || !EntityManager.HasComponent<MaterialMeshInfo>(renderer))
+            if (!EntityManager.Exists(renderer))
+                return;
+            if (skin.Reparent)
+                Reparent(ref commands, renderer, rig, skin.RigFromMesh);
+            if (!EntityManager.HasComponent<MaterialMeshInfo>(renderer))
                 return;
             commands.AddComponent(renderer, new Skin { Value = skin.Skin, Rig = rig });
             commands.AddComponent(renderer, new SkinBinding());

@@ -64,18 +64,15 @@ namespace SA.Shape.Unity
         [NativeDisableParallelForRestriction] public BufferLookup<ShapeSkinDeformation> Deformations;
         [NativeDisableParallelForRestriction] public BufferLookup<ShapeMorphWeight> MorphWeights;
         public NativeQueue<SharedFault>.ParallelWriter Faults;
+        [ReadOnly] public NativeParallelHashSet<Entity>.ReadOnly SerialRigs;
+        public bool Serial;
+        public bool PrepareBuffers;
 
         [BurstDiscard]
         static void MarkManaged(ref byte native) => native = 0;
 
         static ReadOnlySpan<T> View<T>(ref BlobArray<T> array) where T : unmanaged =>
             new ReadOnlySpan<T>(array.GetUnsafePtr(), array.Length);
-
-        static void Clear<T>(DynamicBuffer<T> buffer, int length) where T : unmanaged, IBufferElementData
-        {
-            buffer.ResizeUninitialized(length);
-            UnsafeUtility.MemClear(buffer.GetUnsafePtr(), (long)length * UnsafeUtility.SizeOf<T>());
-        }
 
         void Fault(Entity rig, int kind, int first, int second) =>
             Faults.Enqueue(new SharedFault { Rig = rig, Kind = kind, First = first, Second = second });
@@ -103,10 +100,11 @@ namespace SA.Shape.Unity
             var previousLayers = chunk.GetBufferAccessor(ref PreviousLayerType);
             for (var i = 0; i < chunk.Count; i++)
             {
+                if (!PrepareBuffers && SerialRigs.Contains(entities[i]) != Serial)
+                    continue;
                 var clock = clocks[i];
                 var shapeState = shapeStates[i];
                 var poseState = poseStates[i];
-                var rigContributions = contributions[i];
                 var rigChannels = channels[i];
                 var rigBoneFrames = boneFrames[i];
                 var rigNeutral = neutralPoses[i];
@@ -115,6 +113,14 @@ namespace SA.Shape.Unity
                 var rigScalars = scalars[i];
                 var rigPreviousContributions = previousContributions[i];
                 var rigPreviousLayers = previousLayers[i];
+                if (PrepareBuffers)
+                {
+                    if (PreparePose(rigs[i], tables[i], definitions[i], rigChannels, ref poseState, ref rigBoneFrames, ref rigNeutral,
+                        ref rigDisplayed, ref rigOffsets, ref rigScalars, ref rigPreviousContributions, ref rigPreviousLayers))
+                        poseStates[i] = poseState;
+                    continue;
+                }
+                var rigContributions = contributions[i];
                 Evaluate(entities[i], rigs[i], tables[i], clips[i], layouts[i], ref rigContributions, bones[i], ref clock, definitions[i],
                     ref rigChannels, ref shapeState, ref poseState, ref rigBoneFrames, ref rigNeutral, ref rigDisplayed, ref rigOffsets,
                     ref rigScalars, ref rigPreviousContributions, ref rigPreviousLayers);
@@ -122,6 +128,32 @@ namespace SA.Shape.Unity
                 shapeStates[i] = shapeState;
                 poseStates[i] = poseState;
             }
+        }
+
+        static bool PreparePose(in Rig rig, in SharedTableRef table, in ShapeDefinitionRef definition,
+            in DynamicBuffer<ShapeChannelState> channels, ref ShapePoseState state, ref DynamicBuffer<ShapeBoneFrame> boneFrames,
+            ref DynamicBuffer<ShapeNeutralPose> neutral, ref DynamicBuffer<ShapeDisplayedPose> displayed,
+            ref DynamicBuffer<ShapeBoneOffset> offsets, ref DynamicBuffer<ShapeScalar> scalars,
+            ref DynamicBuffer<ShapePreviousContribution> previousContributions, ref DynamicBuffer<ShapePreviousLayer> previousLayers)
+        {
+            if (!rig.Value.IsCreated || !table.Value.IsCreated || !definition.Value.IsCreated)
+                return false;
+            var boneCount = rig.Value.Value.Bones.Length;
+            var channelCount = definition.Value.Value.Channels.Length;
+            if (boneCount <= 0 || boneCount > MaxRigBones || channelCount > ShapeParameters.MaxChannels || channels.Length != channelCount
+                || (state.BoneCount == boneCount && state.ChannelCount == channelCount))
+                return false;
+            state = new ShapePoseState { BoneCount = boneCount, ChannelCount = channelCount };
+            SharedFamilySystem.ClearPoseBuffer(boneFrames, boneCount);
+            SharedFamilySystem.ClearPoseBuffer(neutral, boneCount);
+            SharedFamilySystem.ClearPoseBuffer(displayed, boneCount);
+            SharedFamilySystem.ClearPoseBuffer(offsets, boneCount);
+            SharedFamilySystem.ClearPoseBuffer(scalars, boneCount + channelCount);
+            SharedFamilySystem.ClearPoseBuffer(previousContributions, SharedFamilyControl.MaxContributions);
+            SharedFamilySystem.ClearPoseBuffer(previousLayers, SharedFamilyControl.MaxContributions);
+            for (var i = 0; i < channelCount; i++)
+                scalars[boneCount + i] = new ShapeScalar { Value = channels[i].Value };
+            return true;
         }
 
         void Evaluate(Entity entity, in Rig rigReference, in SharedTableRef table, in DynamicBuffer<SharedClipAsset> clips,
@@ -161,21 +193,6 @@ namespace SA.Shape.Unity
             {
                 Fault(entity, ChannelFault, channels.Length, channelCount);
                 return;
-            }
-            if (state.BoneCount != boneCount || state.ChannelCount != channelCount)
-            {
-                state = default;
-                state.BoneCount = boneCount;
-                state.ChannelCount = channelCount;
-                Clear(boneFrames, boneCount);
-                Clear(neutralPoses, boneCount);
-                Clear(displayedPoses, boneCount);
-                Clear(boneOffsets, boneCount);
-                Clear(scalars, boneCount + channelCount);
-                Clear(previousContributions, SharedFamilyControl.MaxContributions);
-                Clear(previousLayers, SharedFamilyControl.MaxContributions);
-                for (var i = 0; i < channelCount; i++)
-                    scalars[boneCount + i] = new ShapeScalar { Value = channels[i].Value };
             }
             var scalarSpan = scalars.Reinterpret<float>().AsNativeArray().AsSpan();
             var motionScales = scalarSpan.Slice(0, boneCount);

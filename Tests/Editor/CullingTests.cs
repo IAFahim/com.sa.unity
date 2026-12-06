@@ -255,6 +255,46 @@ namespace SA.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PresentationUsesTheCullingDecisionThatProducedThePose(bool hasBones)
+        {
+            TestRigs.RequireGpu();
+            using var scene = SharedFamilyPaletteTests.Scene(hasBones, false);
+            var manager = scene.Stage.World.EntityManager;
+            var rig = scene.Stage.Rigs[0];
+            var bone = hasBones ? manager.GetBuffer<BoneEntity>(rig, true)[2].Value : Entity.Null;
+            if (hasBones)
+                manager.AddComponentData(bone, new LocalToWorld { Value = float4x4.identity });
+            SharedFamilyControl.SetCulled(manager, rig, true);
+            SharedFamilyControl.SetCulled(manager, rig, false);
+            scene.Frame(0f);
+            scene.Frame(1f / 60f);
+            var initial = Uploaded(scene, 0);
+
+            scene.Stage.Step(1f / 60f);
+            SharedFamilyControl.SetCulled(manager, rig, true);
+            scene.Skinning.Update();
+            scene.Palette.Update();
+            Assert.AreEqual(7 + 50 + 20, scene.Palette.StagedMatrices);
+            var committed = Uploaded(scene, 0);
+            Assert.IsFalse(Same(initial, committed));
+
+            scene.Frame(1f / 60f);
+            Assert.AreEqual(50 + 20, scene.Palette.StagedMatrices);
+            Assert.IsTrue(Same(committed, Uploaded(scene, 0)));
+            scene.Stage.Step(1f / 60f);
+            SharedFamilyControl.SetCulled(manager, rig, false);
+            if (hasBones)
+                manager.SetComponentData(bone, new LocalToWorld { Value = float4x4.Translate(new float3(4f, 0f, 0f)) });
+            scene.Skinning.Update();
+            scene.Palette.Update();
+            Assert.AreEqual(50 + 20, scene.Palette.StagedMatrices);
+            Assert.IsTrue(Same(committed, Uploaded(scene, 0)));
+            scene.Frame(1f / 60f);
+            Assert.IsFalse(Same(committed, Uploaded(scene, 0)));
+        }
+
         [Test]
         public void TheSwitchIsAddedOnlyWhenARigIsCulled()
         {

@@ -84,10 +84,17 @@ namespace SA
         EntityQuery changed;
         EntityQuery tracked;
         EntityQuery stale;
+        EntityQuery layoutConsumers;
         readonly Dictionary<(AssetId Artifact, AssetId Family), BlobAssetReference<SharedClipLayout>> clipLayouts = new Dictionary<(AssetId Artifact, AssetId Family), BlobAssetReference<SharedClipLayout>>();
         readonly Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), BlobAssetReference<SharedTableLayout>> tableLayouts = new Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), BlobAssetReference<SharedTableLayout>>();
-        readonly Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), AnimationError> tableErrors = new Dictionary<(uint4 Bytes, AssetId Family, AssetId Target), AnimationError>();
+        readonly HashSet<BlobAssetReference<SharedClipLayout>> usedClips = new HashSet<BlobAssetReference<SharedClipLayout>>();
+        readonly HashSet<BlobAssetReference<SharedTableLayout>> usedTables = new HashSet<BlobAssetReference<SharedTableLayout>>();
+        readonly List<(AssetId Artifact, AssetId Family)> unusedClips = new List<(AssetId Artifact, AssetId Family)>();
+        readonly List<(uint4 Bytes, AssetId Family, AssetId Target)> unusedTables = new List<(uint4 Bytes, AssetId Family, AssetId Target)>();
         readonly HashSet<long> warned = new HashSet<long>();
+        SharedRigBones boneOwnership;
+        bool layoutsChanged;
+        int layoutOrder;
         NativeArray<Pose> familyReference;
         NativeArray<int> canonicalParents;
         NativeQueue<SharedFault> faults;
@@ -114,6 +121,10 @@ namespace SA
         public static int LastEntityCount { get; private set; }
 
         public static float LastStep { get; private set; }
+
+        internal (int Clips, int Tables) CachedLayouts => (clipLayouts.Count, tableLayouts.Count);
+
+        internal bool UsesSerialBoneWrites(Entity rig) => boneOwnership.Serial.Contains(rig);
 
         public static int LastActive
         {
@@ -156,11 +167,18 @@ namespace SA
                 .Build(this);
             changed = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedRetarget>()
+                .WithAll<SharedClock, SharedContribution>()
                 .WithAllRW<SharedTableRef>()
                 .WithAllRW<SharedClipLayoutRef>()
                 .WithNone<ShapeDriven>()
                 .Build(this);
             changed.SetChangedVersionFilter(new[] { ComponentType.ReadOnly<SharedClipAsset>(), ComponentType.ReadOnly<SharedRetarget>() });
+            changed.AddOrderVersionFilter();
+            layoutConsumers = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedRetarget>()
+                .WithAll<SharedClock, SharedContribution, SharedTableRef, SharedClipLayoutRef>()
+                .WithOptions(EntityQueryOptions.IncludeDisabledEntities)
+                .Build(this);
             tracked = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<SharedTimeline, SharedPoseState>()
                 .WithNone<ShapeDriven>()
@@ -190,6 +208,7 @@ namespace SA
             familyReference = new NativeArray<Pose>(CanonicalBones, Allocator.Persistent);
             canonicalParents = new NativeArray<int>(CanonicalBones, Allocator.Persistent);
             faults = new NativeQueue<SharedFault>(Allocator.Persistent);
+            boneOwnership = new SharedRigBones(this, false);
             CanonicalHumanoid.WriteReference(canonicalParents.AsSpan(), familyReference.AsSpan());
         }
 
@@ -202,6 +221,7 @@ namespace SA
             familyReference.Dispose();
             canonicalParents.Dispose();
             faults.Dispose();
+            boneOwnership.Dispose();
             foreach (var layout in clipLayouts.Values)
                 if (layout.IsCreated)
                     layout.Dispose();
@@ -210,7 +230,6 @@ namespace SA
                     layout.Dispose();
             clipLayouts.Clear();
             tableLayouts.Clear();
-            tableErrors.Clear();
             warned.Clear();
         }
 
@@ -223,11 +242,14 @@ namespace SA
             if (!fresh.IsEmptyIgnoreFilter)
                 EntityManager.AddComponent(fresh, stateTypes);
             Resolve();
+            ReleaseUnusedLayouts();
+            boneOwnership.Refresh();
             latest = this;
             LastStep = SystemAPI.Time.DeltaTime;
             LastEntityCount = rigs.CalculateEntityCount();
             stamp++;
-            Dependency = new RigJob
+            Dependency = new PreparePoseJob().Schedule(Dependency);
+            var evaluate = new RigJob
             {
                 DeltaTime = SystemAPI.Time.DeltaTime,
                 Stamp = stamp,
@@ -236,8 +258,15 @@ namespace SA
                 Bones = SystemAPI.GetBufferLookup<BoneEntity>(true),
                 Transforms = SystemAPI.GetComponentLookup<LocalTransform>(),
                 PostTransforms = SystemAPI.GetComponentLookup<PostTransformMatrix>(),
+                SerialRigs = boneOwnership.Serial,
                 Faults = faults.AsParallelWriter()
-            }.ScheduleParallel(Dependency);
+            };
+            Dependency = evaluate.ScheduleParallel(Dependency);
+            if (boneOwnership.HasSerialRigs)
+            {
+                evaluate.Serial = true;
+                Dependency = evaluate.Schedule(Dependency);
+            }
             Dependency = new CulledJob { DeltaTime = SystemAPI.Time.DeltaTime }.ScheduleParallel(Dependency);
         }
 
@@ -390,6 +419,7 @@ namespace SA
 
         internal unsafe void ResolveLayouts(NativeArray<Entity> entities, string subject, Action<string> sink)
         {
+            layoutsChanged = true;
             foreach (var entity in entities)
             {
                 var retarget = EntityManager.GetComponentData<SharedRetarget>(entity).Value;
@@ -406,6 +436,53 @@ namespace SA
             }
         }
 
+        internal void ReleaseUnusedLayouts()
+        {
+            var order = EntityManager.GetComponentOrderVersion<SharedClipLayoutRef>();
+            if (!layoutsChanged && order == layoutOrder)
+                return;
+            layoutsChanged = false;
+            layoutOrder = order;
+            if (clipLayouts.Count == 0 && tableLayouts.Count == 0)
+                return;
+            usedClips.Clear();
+            usedTables.Clear();
+            using var consumers = layoutConsumers.ToEntityArray(Allocator.Temp);
+            foreach (var entity in consumers)
+            {
+                usedTables.Add(EntityManager.GetComponentData<SharedTableRef>(entity).Value);
+                foreach (var clip in EntityManager.GetBuffer<SharedClipLayoutRef>(entity, true))
+                    usedClips.Add(clip.Value);
+            }
+            FindUnused(clipLayouts, usedClips, unusedClips);
+            FindUnused(tableLayouts, usedTables, unusedTables);
+            if (unusedClips.Count == 0 && unusedTables.Count == 0)
+                return;
+            EntityManager.CompleteDependencyBeforeRW<SharedClipLayoutRef>();
+            EntityManager.CompleteDependencyBeforeRW<SharedTableRef>();
+            DisposeUnused(clipLayouts, unusedClips);
+            DisposeUnused(tableLayouts, unusedTables);
+        }
+
+        static void FindUnused<TKey, T>(Dictionary<TKey, BlobAssetReference<T>> cache,
+            HashSet<BlobAssetReference<T>> used, List<TKey> unused) where T : unmanaged
+        {
+            unused.Clear();
+            foreach (var entry in cache)
+                if (!used.Contains(entry.Value))
+                    unused.Add(entry.Key);
+        }
+
+        static void DisposeUnused<TKey, T>(Dictionary<TKey, BlobAssetReference<T>> cache, List<TKey> unused) where T : unmanaged
+        {
+            foreach (var key in unused)
+            {
+                var layout = cache[key];
+                cache.Remove(key);
+                layout.Dispose();
+            }
+        }
+
         unsafe BlobAssetReference<SharedTableLayout> TableLayout(Entity entity, BlobAssetReference<SharedRetargetData> retarget, string subject, Action<string> sink)
         {
             if (!retarget.IsCreated)
@@ -418,17 +495,11 @@ namespace SA
             var target = data.Target;
             var key = (xxHash3.Hash128(data.Table.GetUnsafePtr(), data.Table.Length), family, target);
             if (tableLayouts.TryGetValue(key, out var layout))
-            {
-                if (!layout.IsCreated)
-                    Warn(TableLoadFault, entity.Index, "SA: " + subject + " rig table failed to load (" + tableErrors[key] + ").", sink);
                 return layout;
-            }
             var error = RetargetFile.Load(new ReadOnlySpan<byte>(data.Table.GetUnsafePtr(), data.Table.Length), family, target,
                 canonicalParents.AsSpan(), familyReference.AsSpan(), out var binding, out var rows);
             if (error != AnimationError.None)
             {
-                tableLayouts.Add(key, default);
-                tableErrors.Add(key, error);
                 Warn(TableLoadFault, entity.Index, "SA: " + subject + " rig table failed to load (" + error + ").", sink);
                 return default;
             }
@@ -461,7 +532,6 @@ namespace SA
                 load = shared == null ? AnimationError.InvalidFormat : SharedClipStorage.Measure(shared, out blocks, out bytes);
             if (load != AnimationError.None)
             {
-                clipLayouts.Add((artifact, data.Family), default);
                 Warn(ClipLoadFault, artifact.GetHashCode(), "SA: " + subject + " clip failed to load (" + load + ").", sink);
                 return default;
             }
@@ -483,7 +553,6 @@ namespace SA
             if (write != AnimationError.None)
             {
                 builder.Dispose();
-                clipLayouts.Add((artifact, data.Family), default);
                 Warn(ClipLoadFault, artifact.GetHashCode(), "SA: " + subject + " clip failed to load (" + write + ").", sink);
                 return default;
             }
@@ -491,6 +560,34 @@ namespace SA
             builder.Dispose();
             clipLayouts.Add((artifact, data.Family), layout);
             return layout;
+        }
+
+        internal static unsafe void ClearPoseBuffer<T>(DynamicBuffer<T> buffer, int length) where T : unmanaged, IBufferElementData
+        {
+            buffer.ResizeUninitialized(length);
+            UnsafeUtility.MemClear(buffer.GetUnsafePtr(), (long)length * UnsafeUtility.SizeOf<T>());
+        }
+
+        [BurstCompile(CompileSynchronously = true)]
+        [WithAll(typeof(SharedTimeline))]
+        [WithNone(typeof(ShapeDriven), typeof(SharedCulled))]
+        partial struct PreparePoseJob : IJobEntity
+        {
+            void Execute(in Rig rig, in SharedTableRef table, ref SharedPoseState state, ref DynamicBuffer<SharedBoneState> boneStates,
+                ref DynamicBuffer<SharedCommittedPose> committed, ref DynamicBuffer<SharedPreviousContribution> previousContributions,
+                ref DynamicBuffer<SharedPreviousLayer> previousLayers)
+            {
+                if (!rig.Value.IsCreated || !table.Value.IsCreated)
+                    return;
+                var boneCount = rig.Value.Value.Bones.Length;
+                if (boneCount <= 0 || boneCount > MaxRigBones || state.BoneCount == boneCount)
+                    return;
+                state = new SharedPoseState { BoneCount = boneCount };
+                ClearPoseBuffer(boneStates, boneCount);
+                ClearPoseBuffer(committed, boneCount);
+                ClearPoseBuffer(previousContributions, SharedFamilyControl.MaxContributions);
+                ClearPoseBuffer(previousLayers, SharedFamilyControl.MaxContributions);
+            }
         }
 
         [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
@@ -505,6 +602,8 @@ namespace SA
             [ReadOnly] public BufferLookup<BoneEntity> Bones;
             [NativeDisableParallelForRestriction] public ComponentLookup<LocalTransform> Transforms;
             [NativeDisableParallelForRestriction] public ComponentLookup<PostTransformMatrix> PostTransforms;
+            [ReadOnly] public NativeParallelHashSet<Entity>.ReadOnly SerialRigs;
+            public bool Serial;
             public NativeQueue<SharedFault>.ParallelWriter Faults;
 
             [BurstDiscard]
@@ -512,12 +611,6 @@ namespace SA
 
             static ReadOnlySpan<T> View<T>(ref BlobArray<T> array) where T : unmanaged =>
                 new ReadOnlySpan<T>(array.GetUnsafePtr(), array.Length);
-
-            static void Clear<T>(DynamicBuffer<T> buffer, int length) where T : unmanaged, IBufferElementData
-            {
-                buffer.ResizeUninitialized(length);
-                UnsafeUtility.MemClear(buffer.GetUnsafePtr(), (long)length * UnsafeUtility.SizeOf<T>());
-            }
 
             void Fault(Entity rig, int kind, int first, int second) =>
                 Faults.Enqueue(new SharedFault { Rig = rig, Kind = kind, First = first, Second = second });
@@ -528,6 +621,9 @@ namespace SA
                 ref DynamicBuffer<SharedCommittedPose> committed, ref DynamicBuffer<SharedPreviousContribution> previousContributions,
                 ref DynamicBuffer<SharedPreviousLayer> previousLayers)
             {
+                if (SerialRigs.Contains(entity) != Serial)
+                    return;
+                state.Culled = 0;
                 if (!rigReference.Value.IsCreated)
                     return;
                 ref var rig = ref rigReference.Value.Value;
@@ -541,15 +637,6 @@ namespace SA
                 var advance = AdvanceClock(ref clock, DeltaTime, out var seek);
                 if (!table.Value.IsCreated)
                     return;
-                if (state.BoneCount != boneCount)
-                {
-                    state = default;
-                    state.BoneCount = boneCount;
-                    Clear(boneStates, boneCount);
-                    Clear(committed, boneCount);
-                    Clear(previousContributions, SharedFamilyControl.MaxContributions);
-                    Clear(previousLayers, SharedFamilyControl.MaxContributions);
-                }
                 var tableChanged = state.Table != table.Source;
                 var hasBones = Bones.TryGetBuffer(entity, out var bones);
                 if (hasBones && bones.Length < boneCount)
@@ -705,6 +792,7 @@ namespace SA
             void Execute(in Rig rigReference, in SharedTableRef table, in DynamicBuffer<SharedClipAsset> clips, in DynamicBuffer<SharedClipLayoutRef> layouts,
                 ref DynamicBuffer<SharedContribution> contributions, ref SharedClock clockData, ref SharedPoseState state)
             {
+                state.Culled = 1;
                 if (!rigReference.Value.IsCreated)
                     return;
                 var boneCount = rigReference.Value.Value.Bones.Length;
@@ -780,7 +868,7 @@ namespace SA
             {
                 Timelines = SystemAPI.GetComponentLookup<SharedTimeline>(true),
                 Shaped = SystemAPI.GetComponentLookup<ShapeDriven>(true),
-                Culled = SystemAPI.GetComponentLookup<SharedCulled>(true),
+                States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
                 Everything = everything,
                 Rigs = rigs,
                 Bones = bones,
@@ -811,7 +899,7 @@ namespace SA
         {
             [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
             [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
-            [ReadOnly] public ComponentLookup<SharedCulled> Culled;
+            [ReadOnly] public ComponentLookup<SharedPoseState> States;
             [ReadOnly] public ComponentLookup<Rig> Rigs;
             [ReadOnly] public BufferLookup<BoneEntity> Bones;
             public bool Everything;
@@ -824,7 +912,7 @@ namespace SA
                     return;
                 if (Shaped.HasComponent(skin.Rig))
                     return;
-                if (!Everything && Culled.HasComponent(skin.Rig) && Culled.IsComponentEnabled(skin.Rig))
+                if (!Everything && States.TryGetComponent(skin.Rig, out var state) && state.Culled != 0)
                     return;
                 if (!Rigs.HasComponent(skin.Rig))
                     return;

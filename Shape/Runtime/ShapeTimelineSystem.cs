@@ -46,6 +46,7 @@ namespace SA.Shape.Unity
         ComponentTypeSet stateTypes;
         ComponentTypeSet ownTypes;
         SharedFamilySystem shared;
+        SharedRigBones boneOwnership;
         Action<string> announce;
         JobHandle pending;
         uint stamp;
@@ -69,6 +70,8 @@ namespace SA.Shape.Unity
         public static int LastEntityCount { get; private set; }
 
         public static float LastStep { get; private set; }
+
+        internal bool UsesSerialBoneWrites(Entity rig) => boneOwnership.Serial.Contains(rig);
 
         public static int LastActive
         {
@@ -121,11 +124,13 @@ namespace SA.Shape.Unity
                 .Build(this);
             changed = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedRetarget>()
-                .WithAll<ShapeDriven>()
+                .WithAll<SharedClock, SharedContribution, BoneEntity>()
+                .WithAll<ShapeDriven, ShapeDefinitionRef, ShapeChannelState, ShapeState>()
                 .WithAllRW<SharedTableRef>()
                 .WithAllRW<SharedClipLayoutRef>()
                 .Build(this);
             changed.SetChangedVersionFilter(new[] { ComponentType.ReadOnly<SharedClipAsset>(), ComponentType.ReadOnly<SharedRetarget>() });
+            changed.AddOrderVersionFilter();
             stale = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<ShapePoseState>()
                 .WithNone<ShapeDriven>()
@@ -172,6 +177,7 @@ namespace SA.Shape.Unity
             faults = new NativeQueue<SharedFault>(Allocator.Persistent);
             CanonicalHumanoid.WriteReference(canonicalParents.AsSpan(), familyReference.AsSpan());
             shared = World.GetOrCreateSystemManaged<SharedFamilySystem>();
+            boneOwnership = new SharedRigBones(this, true);
             announce = Announce;
         }
 
@@ -184,6 +190,7 @@ namespace SA.Shape.Unity
             familyReference.Dispose();
             canonicalParents.Dispose();
             faults.Dispose();
+            boneOwnership.Dispose();
             warned.Clear();
         }
 
@@ -202,11 +209,13 @@ namespace SA.Shape.Unity
                 shared.ResolveLayouts(entities, "shape", announce);
                 entities.Dispose();
             }
+            shared.ReleaseUnusedLayouts();
+            boneOwnership.Refresh();
             latest = this;
             LastStep = SystemAPI.Time.DeltaTime;
             LastEntityCount = rigs.CalculateEntityCount();
             stamp++;
-            pending = new ShapeRigJob
+            var evaluate = new ShapeRigJob
             {
                 DeltaTime = SystemAPI.Time.DeltaTime,
                 Stamp = stamp,
@@ -237,8 +246,18 @@ namespace SA.Shape.Unity
                 Contacts = GetComponentLookup<ShapeContactState>(),
                 Deformations = GetBufferLookup<ShapeSkinDeformation>(),
                 MorphWeights = GetBufferLookup<ShapeMorphWeight>(),
+                SerialRigs = boneOwnership.Serial,
                 Faults = faults.AsParallelWriter()
-            }.ScheduleParallel(ready, Dependency);
+            };
+            var prepare = evaluate;
+            prepare.PrepareBuffers = true;
+            pending = prepare.Schedule(ready, Dependency);
+            pending = evaluate.ScheduleParallel(ready, pending);
+            if (boneOwnership.HasSerialRigs)
+            {
+                evaluate.Serial = true;
+                pending = evaluate.Schedule(ready, pending);
+            }
             Dependency = pending;
         }
 
