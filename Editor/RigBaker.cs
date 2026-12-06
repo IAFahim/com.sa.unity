@@ -390,7 +390,10 @@ namespace SA.Editor
                     Bind(ref commands, skin.Renderer, skin, entity, reparent);
                     if (EntityManager.HasBuffer<AdditionalEntitiesBakingData>(skin.Renderer))
                         foreach (var additional in EntityManager.GetBuffer<AdditionalEntitiesBakingData>(skin.Renderer))
-                            Bind(ref commands, additional.Value, skin, entity, reparent);
+                        {
+                            var reparentAdditional = reparent || (skin.PoseOnly && HasStrippedParent(additional.Value, entity));
+                            Bind(ref commands, additional.Value, skin, entity, reparentAdditional);
+                        }
                 }
             commands.Playback(EntityManager);
         }
@@ -398,9 +401,9 @@ namespace SA.Editor
         bool HasStrippedParent(Entity renderer, Entity rig)
         {
             var entity = renderer;
-            while (entity != Entity.Null && entity != rig && EntityManager.HasComponent<TransformAuthoring>(entity))
+            while (entity != rig && EntityManager.HasComponent<Parent>(entity))
             {
-                entity = EntityManager.GetComponentData<TransformAuthoring>(entity).RuntimeParent;
+                entity = EntityManager.GetComponentData<Parent>(entity).Value;
                 if (entity != rig && EntityManager.HasComponent<BakingOnlyEntity>(entity))
                     return true;
             }

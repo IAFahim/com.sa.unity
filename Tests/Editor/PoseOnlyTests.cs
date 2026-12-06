@@ -261,6 +261,58 @@ namespace SA.Tests
             return gap;
         }
 
+        static float4x4[] AssertRestPalette(SharedFamilyPaletteTests.Skinned scene, Entity skin, BonePose[] rest)
+        {
+            var reference = scene.Blobs[0];
+            ref var blob = ref reference.Value;
+            var parents = SharedFamilyJobTests.SmallParents();
+            var model = new float4x4[rest.Length];
+            for (var b = 0; b < rest.Length; b++)
+            {
+                var matrix = float4x4.TRS(rest[b].Position, rest[b].Rotation, rest[b].Scale);
+                model[b] = parents[b] >= 0 ? math.mul(model[parents[b]], matrix) : matrix;
+            }
+            var resting = Uploaded(scene, skin);
+            for (var k = 0; k < resting.Length; k++)
+            {
+                var expected = math.mul(math.mul(GpuFrame.Pack(blob.MeshFromRig), model[blob.Bones[k]]), GpuFrame.Pack(blob.Bindposes[k]));
+                Assert.LessOrEqual(Gap(expected, resting[k]), 1e-5f, "palette bone " + k + " is not in the rest pose");
+            }
+            return resting;
+        }
+
+        [Test]
+        public void ASpawnAtEndOfSimulationUploadsTheRestPoseBeforeLayoutResolution()
+        {
+            TestRigs.RequireGpu();
+            var rest = Rest(7, 1f);
+            using var scene = Resting(rest, out var prefabRig, out var prefabSkin);
+            var world = scene.Stage.World;
+            var manager = world.EntityManager;
+            manager.AddComponent<Prefab>(prefabRig);
+            manager.AddComponent<Prefab>(prefabSkin);
+            var linked = manager.AddBuffer<LinkedEntityGroup>(prefabRig);
+            linked.Add(new LinkedEntityGroup { Value = prefabRig });
+            linked.Add(new LinkedEntityGroup { Value = prefabSkin });
+
+            scene.Stage.Step(0f);
+            var endSimulation = world.GetOrCreateSystemManaged<EndSimulationEntityCommandBufferSystem>();
+            endSimulation.CreateCommandBuffer().Instantiate(prefabRig);
+            endSimulation.Update();
+            using var rigs = manager.CreateEntityQuery(typeof(SharedTimeline));
+            var rig = rigs.GetSingletonEntity();
+            var skin = manager.GetBuffer<LinkedEntityGroup>(rig, true)[1].Value;
+            Assert.AreEqual(rig, manager.GetComponentData<Skin>(skin).Rig);
+            Assert.IsFalse(manager.HasComponent<SharedTableRef>(rig));
+            Assert.IsFalse(manager.HasBuffer<SharedClipLayoutRef>(rig));
+
+            scene.Skinning.Update();
+            scene.Palette.Update();
+
+            Assert.AreEqual(rest.Length, scene.Palette.StagedMatrices);
+            AssertRestPalette(scene, skin, rest);
+        }
+
         [Test]
         public void ARigWithoutBoneEntitiesThatHasNotPlayedShowsItsRestPose()
         {
@@ -272,21 +324,7 @@ namespace SA.Tests
                 scene.Frame(1f / 60f);
                 var manager = scene.Stage.World.EntityManager;
                 Assert.IsFalse(SharedFamilyPose.TryCopyLocal(manager, rig, new NativeArray<BonePose>(7, Allocator.Temp)), "nothing has played yet");
-                var reference = scene.Blobs[0];
-                ref var blob = ref reference.Value;
-                var parents = SharedFamilyJobTests.SmallParents();
-                var model = new float4x4[7];
-                for (var b = 0; b < 7; b++)
-                {
-                    var matrix = float4x4.TRS(rest[b].Position, rest[b].Rotation, rest[b].Scale);
-                    model[b] = parents[b] >= 0 ? math.mul(model[parents[b]], matrix) : matrix;
-                }
-                var resting = Uploaded(scene, skin);
-                for (var k = 0; k < resting.Length; k++)
-                {
-                    var expected = math.mul(math.mul(GpuFrame.Pack(blob.MeshFromRig), model[blob.Bones[k]]), GpuFrame.Pack(blob.Bindposes[k]));
-                    Assert.LessOrEqual(Gap(expected, resting[k]), 1e-5f, "palette bone " + k + " is not in the rest pose");
-                }
+                var resting = AssertRestPalette(scene, skin, rest);
                 var contributions = manager.GetBuffer<SharedContribution>(rig);
                 SharedFamilyControl.PlaySingle(ref contributions, 0);
                 for (var step = 0; step < 6; step++)

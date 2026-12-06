@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
+using Unity.Rendering;
 using Unity.Scenes;
 using Unity.Transforms;
 using UnityEditor;
@@ -226,6 +227,38 @@ namespace SA.Tests
             var matrices = new float4x4[count];
             skinning.SkinMatrixBuffer.GetData(matrices, 0, (int)binding.MatrixBase, count);
             return matrices;
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ManualOverrideSkinKeepsItsRigRelativePlacementWhenABakedParentIsStripped(bool intermediateParent)
+        {
+            using var world = new World("SA.PoseOnly.ManualOverride");
+            var manager = world.EntityManager;
+            var rig = manager.CreateEntity();
+            var bone = manager.CreateEntity(typeof(BakingOnlyEntity));
+            manager.AddComponentData(bone, new Parent { Value = rig });
+            var parent = bone;
+            if (intermediateParent)
+            {
+                parent = manager.CreateEntity();
+                manager.AddComponentData(parent, new Parent { Value = bone });
+            }
+            var renderer = manager.CreateEntity(typeof(MaterialMeshInfo));
+            manager.AddComponentData(renderer, new TransformAuthoring { AuthoringParent = parent, RuntimeParent = Entity.Null });
+            manager.AddComponentData(renderer, new Parent { Value = parent });
+            manager.AddComponentData(renderer, LocalTransform.Identity);
+            manager.AddComponentData(renderer, new PostTransformMatrix { Value = float4x4.identity });
+            var rigFromMesh = float4x4.TRS(new float3(0.12f, -0.05f, 0.2f), quaternion.Euler(0.2f, 0.4f, -0.1f), new float3(1f, 0.8f, 1.2f));
+            manager.AddBuffer<BakedSkin>(rig).Add(new BakedSkin { Renderer = renderer, PoseOnly = true, RigFromMesh = rigFromMesh });
+
+            world.GetOrCreateSystemManaged<SkinBindingBakingSystem>().Update();
+
+            Assert.AreEqual(rig, manager.GetComponentData<Parent>(renderer).Value);
+            Assert.AreEqual(rig, manager.GetComponentData<Skin>(renderer).Rig);
+            var local = manager.GetComponentData<LocalTransform>(renderer).ToMatrix();
+            var post = manager.GetComponentData<PostTransformMatrix>(renderer).Value;
+            Assert.AreEqual(rigFromMesh, math.mul(local, post));
         }
 
         [UnityTest]

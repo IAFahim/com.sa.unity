@@ -221,6 +221,39 @@ namespace SA.Tests
             }
         }
 
+        [TestCase(typeof(SkinBinding), false)]
+        [TestCase(typeof(Skin), false)]
+        [TestCase(null, false)]
+        [TestCase(null, true)]
+        public void ARendererThatLosesItsSkinOrBindingReleasesItsPalette(Type removed, bool disabled)
+        {
+            TestRigs.RequireGpu();
+            using var scene = Scene(false, false);
+            var manager = scene.Stage.World.EntityManager;
+            var renderer = scene.Skins[0];
+            scene.Frame(0f);
+            Assert.AreEqual(3, scene.Palette.UploadedPaletteCount);
+            if (disabled)
+            {
+                manager.SetEnabled(renderer, false);
+                scene.Palette.Update();
+                Assert.AreEqual(3, scene.Palette.UploadedPaletteCount);
+            }
+            if (removed != null)
+                manager.RemoveComponent(renderer, ComponentType.ReadOnly(removed));
+            else
+            {
+                var skin = manager.GetComponentData<Skin>(renderer);
+                skin.Value = default;
+                manager.SetComponentData(renderer, skin);
+            }
+
+            scene.Palette.Update();
+
+            Assert.IsTrue(manager.Exists(renderer));
+            Assert.AreEqual(2, scene.Palette.UploadedPaletteCount);
+        }
+
         [Test]
         [Explicit("Prints the cost of SharedFamilyPaletteSystem for 1000 skins of 56 bones")]
         public void CostOfTheSharedFamilyPaletteSystemPerSkin()

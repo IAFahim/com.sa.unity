@@ -302,17 +302,35 @@ namespace SA.Tests
             Assert.AreEqual(relayout ? 50 + 20 + 12 : 50 + 20, scene.Palette.StagedMatrices);
         }
 
-        [Test]
-        public void ADetachedRetargetDoesNotStageASharedPalette()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ADetachedRetargetKeepsTheCommittedPaletteWhenItsSkinMoves(bool hasBones)
         {
             TestRigs.RequireGpu();
-            using var scene = SharedFamilyPaletteTests.Scene(false, false);
+            using var scene = SharedFamilyPaletteTests.Scene(false, hasBones);
             scene.Frame(0f);
+            scene.Frame(1f / 60f);
             Assert.AreEqual(7 + 50 + 20, scene.Palette.StagedMatrices);
             var manager = scene.Stage.World.EntityManager;
-            manager.RemoveComponent<SharedRetarget>(scene.Stage.Rigs[0]);
+            var rig = scene.Stage.Rigs[1];
+            var skin = scene.Skins[1];
+            var originalBase = manager.GetComponentData<SkinBinding>(skin).MatrixBase;
+            var committed = Uploaded(scene, 1);
+            manager.RemoveComponent<SharedRetarget>(rig);
+            manager.DestroyEntity(scene.Skins[0]);
+            if (hasBones)
+            {
+                var bone = manager.GetBuffer<BoneEntity>(rig, true)[3].Value;
+                manager.SetComponentData(bone, LocalTransform.FromPosition(new float3(5f, 0f, 0f)));
+            }
             scene.Frame(1f / 60f);
+            Assert.IsTrue(scene.Skinning.LayoutChanged);
+            Assert.AreNotEqual(originalBase, manager.GetComponentData<SkinBinding>(skin).MatrixBase);
             Assert.AreEqual(50 + 20, scene.Palette.StagedMatrices);
+            var restored = Uploaded(scene, 1);
+            for (var i = 0; i < committed.Length; i++)
+                for (var column = 0; column < 4; column++)
+                    Assert.LessOrEqual(math.cmax(math.abs(committed[i][column] - restored[i][column])), 1e-5f);
         }
 
         [TestCase(false)]

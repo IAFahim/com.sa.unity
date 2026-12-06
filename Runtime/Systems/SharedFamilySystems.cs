@@ -839,8 +839,9 @@ namespace SA
 
         PaletteStaging staging;
         NativeHashMap<Entity, UploadedPalette> uploaded;
+        readonly List<Entity> unusedPalettes = new List<Entity>();
         EntityQuery skins;
-        EntityQueryMask layoutRigs;
+        EntityQuery changedSkins;
         UnityEngine.GraphicsBuffer written;
         int skinOrder;
 
@@ -850,10 +851,16 @@ namespace SA
 
         internal int UploadCalls { get; private set; }
 
+        internal int UploadedPaletteCount => uploaded.Count;
+
         protected override void OnCreate()
         {
             skins = GetEntityQuery(ComponentType.ReadOnly<Skin>(), ComponentType.ReadOnly<SkinBinding>());
-            layoutRigs = SharedFamilySystem.LayoutConsumers().Build(this).GetEntityQueryMask();
+            changedSkins = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<Skin, SkinBinding>()
+                .WithOptions(EntityQueryOptions.IncludeDisabledEntities)
+                .Build(this);
+            changedSkins.SetChangedVersionFilter(ComponentType.ReadOnly<Skin>());
             staging = new PaletteStaging();
             uploaded = new NativeHashMap<Entity, UploadedPalette>(64, Allocator.Persistent);
         }
@@ -871,7 +878,7 @@ namespace SA
         {
             StagedMatrices = 0;
             UploadCalls = 0;
-            ReleaseRemovedSkins();
+            ReleaseUnusedPalettes();
             var skinning = World.GetExistingSystemManaged<SkinningSystem>();
             if (skinning == null)
                 return;
@@ -885,15 +892,13 @@ namespace SA
             var everything = skinning.LayoutChanged || !ReferenceEquals(written, matrices);
             written = matrices;
             var rigs = SystemAPI.GetComponentLookup<Rig>(true);
-            var bones = SystemAPI.GetBufferLookup<BoneEntity>(true);
             Dependency = new MeasureJob
             {
-                LayoutRigs = layoutRigs,
+                Timelines = SystemAPI.GetComponentLookup<SharedTimeline>(true),
                 Shaped = SystemAPI.GetComponentLookup<ShapeDriven>(true),
                 States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
                 Everything = everything,
                 Rigs = rigs,
-                Bones = bones,
                 Limit = matrices.count,
                 Ranges = staging.Ranges.AsParallelWriter()
             }.ScheduleParallel(skins, Dependency);
@@ -904,7 +909,8 @@ namespace SA
             Dependency = new PaletteJob
             {
                 Rigs = rigs,
-                Bones = bones,
+                Retargets = SystemAPI.GetComponentLookup<SharedRetarget>(true),
+                Bones = SystemAPI.GetBufferLookup<BoneEntity>(true),
                 States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
                 Poses = SystemAPI.GetBufferLookup<SharedCommittedPose>(true),
                 Transforms = SystemAPI.GetComponentLookup<LocalTransform>(true),
@@ -918,19 +924,30 @@ namespace SA
             StoreUploadedPalettes();
         }
 
-        void ReleaseRemovedSkins()
+        void ReleaseUnusedPalettes()
         {
-            var order = EntityManager.GetComponentOrderVersion<Skin>();
-            if (skinOrder == order)
+            var order = changedSkins.GetCombinedComponentOrderVersion(includeEntityType: false);
+            if (skinOrder == order && (uploaded.IsEmpty || changedSkins.IsEmpty))
                 return;
             skinOrder = order;
             if (uploaded.IsEmpty)
                 return;
-            using var entities = uploaded.GetKeyArray(Allocator.Temp);
-            foreach (var entity in entities)
+            EntityManager.CompleteDependencyBeforeRO<Skin>();
+            var skinData = GetComponentLookup<Skin>(true);
+            unusedPalettes.Clear();
+            foreach (var entry in uploaded)
             {
-                if (EntityManager.HasComponent<Skin>(entity))
-                    continue;
+                if (EntityManager.HasComponent<SkinBinding>(entry.Key) &&
+                    skinData.TryGetComponent(entry.Key, out var skin) && skin.Value.IsCreated)
+                {
+                    ref var blob = ref skin.Value.Value;
+                    if (blob.Bindposes.Length == blob.Bones.Length && entry.Value.Matches(skin.Rig, blob.Id, blob.Bones.Length))
+                        continue;
+                }
+                unusedPalettes.Add(entry.Key);
+            }
+            foreach (var entity in unusedPalettes)
+            {
                 uploaded[entity].Matrices.Dispose();
                 uploaded.Remove(entity);
             }
@@ -964,11 +981,10 @@ namespace SA
         [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
         partial struct MeasureJob : IJobEntity
         {
-            public EntityQueryMask LayoutRigs;
+            [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
             [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
             [ReadOnly] public ComponentLookup<SharedPoseState> States;
             [ReadOnly] public ComponentLookup<Rig> Rigs;
-            [ReadOnly] public BufferLookup<BoneEntity> Bones;
             public bool Everything;
             public int Limit;
             public NativeList<PaletteRange>.ParallelWriter Ranges;
@@ -976,7 +992,7 @@ namespace SA
             void Execute(Entity entity, [EntityIndexInQuery] int index, in Skin skin, in SkinBinding binding)
             {
                 if (!skin.Value.IsCreated || !Rigs.HasComponent(skin.Rig) ||
-                    !LayoutRigs.MatchesIgnoreFilter(skin.Rig) || Shaped.HasComponent(skin.Rig))
+                    !Timelines.HasComponent(skin.Rig) || Shaped.HasComponent(skin.Rig))
                     return;
                 var culled = States.TryGetComponent(skin.Rig, out var state) && state.Culled != 0;
                 if (!Everything && culled)
@@ -991,8 +1007,6 @@ namespace SA
                 var rigCount = rigReference.Value.Value.Bones.Length;
                 if (rigCount <= 0 || rigCount > MaxBones)
                     return;
-                if (!culled && Bones.TryGetBuffer(skin.Rig, out var bones) && bones.Length != rigCount)
-                    return;
                 var start = (int)binding.MatrixBase;
                 if (start <= 0 || start > Limit - boneCount)
                     return;
@@ -1004,6 +1018,7 @@ namespace SA
         unsafe partial struct PaletteJob : IJobEntity
         {
             [ReadOnly] public ComponentLookup<Rig> Rigs;
+            [ReadOnly] public ComponentLookup<SharedRetarget> Retargets;
             [ReadOnly] public BufferLookup<BoneEntity> Bones;
             [ReadOnly] public ComponentLookup<SharedPoseState> States;
             [ReadOnly] public BufferLookup<SharedCommittedPose> Poses;
@@ -1020,7 +1035,8 @@ namespace SA
                     return;
                 ref var blob = ref skin.Value.Value;
                 var boneCount = blob.Bones.Length;
-                var culled = States.TryGetComponent(skin.Rig, out var state) && state.Culled != 0;
+                States.TryGetComponent(skin.Rig, out var state);
+                var culled = state.Culled != 0;
                 if (culled && Uploaded.TryGetValue(entity, out var previous) && previous.Matches(skin.Rig, blob.Id, boneCount))
                 {
                     new ReadOnlySpan<float4x4>(previous.Matrices.Ptr, boneCount)
@@ -1035,22 +1051,9 @@ namespace SA
                 Span<int> parents = stackalloc int[rigCount];
                 for (var b = 0; b < rigCount; b++)
                     parents[b] = rig.Bones[b].Parent;
-                var entities = Bones.TryGetBuffer(skin.Rig, out var rigBones) && !culled;
-                if (entities)
-                {
-                    for (var b = 0; b < rigCount; b++)
-                    {
-                        if (!Transforms.TryGetComponent(rigBones[b].Value, out var transform))
-                            return;
-                        localPose[b] = new Pose
-                        {
-                            Position = Conversions.ToMotion(transform.Position),
-                            Rotation = Conversions.ToMotion(transform.Rotation),
-                            Scale = new Float3(transform.Scale, transform.Scale, transform.Scale)
-                        };
-                    }
-                }
-                else if (!Evaluated(skin.Rig, localPose))
+                var committed = state.Frame.Initialized != 0;
+                var entities = committed && !culled && Retargets.HasComponent(skin.Rig) && ReadBoneTransforms(skin.Rig, localPose);
+                if (!entities && (!committed || !ReadCommitted(skin.Rig, localPose)))
                     Rest(ref rig, localPose);
                 Span<Affine> palette = stackalloc Affine[boneCount];
                 var built = Build(ref blob, parents, localPose, palette);
@@ -1068,10 +1071,26 @@ namespace SA
                 Built[index] = 1;
             }
 
-            bool Evaluated(Entity rig, Span<Pose> local)
+            bool ReadBoneTransforms(Entity rig, Span<Pose> local)
             {
-                if (!States.TryGetComponent(rig, out var state) || state.Frame.Initialized == 0)
+                if (!Bones.TryGetBuffer(rig, out var bones) || bones.Length != local.Length)
                     return false;
+                for (var b = 0; b < local.Length; b++)
+                {
+                    if (!Transforms.TryGetComponent(bones[b].Value, out var transform))
+                        return false;
+                    local[b] = new Pose
+                    {
+                        Position = Conversions.ToMotion(transform.Position),
+                        Rotation = Conversions.ToMotion(transform.Rotation),
+                        Scale = new Float3(transform.Scale, transform.Scale, transform.Scale)
+                    };
+                }
+                return true;
+            }
+
+            bool ReadCommitted(Entity rig, Span<Pose> local)
+            {
                 if (!Poses.TryGetBuffer(rig, out var committed) || committed.Length != local.Length)
                     return false;
                 for (var b = 0; b < local.Length; b++)
