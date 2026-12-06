@@ -1,3 +1,11 @@
+0.4.1
+-----
+
+- Shared-family and Shape playback respect the loop setting on each clip binding.
+- New and reset Rig Authoring components default to 30 samples per second.
+- Shared-family rigs spawned culled hold their rest palette before their first simulation update.
+- Rigid palettes accept the same near-unit bone scales as shared-family baking, so pre-clip bone edits reach the current frame.
+
 0.4.0
 -----
 

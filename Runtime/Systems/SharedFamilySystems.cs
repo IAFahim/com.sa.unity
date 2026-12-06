@@ -304,11 +304,13 @@ namespace SA
             for (var i = 0; i < contributions.Length && active < ordered.Length; i++)
             {
                 var element = contributions[i];
-                if (element.Weight <= 0f || (uint)element.Clip >= (uint)layouts.Length || !layouts[element.Clip].Value.IsCreated)
+                if (element.Weight <= 0f || (uint)element.Clip >= (uint)layouts.Length)
                     continue;
-                ref var clip = ref layouts[element.Clip].Value.Value;
+                var clip = layouts[element.Clip];
+                if (!clip.Value.IsCreated)
+                    continue;
                 var seconds = seek ? clock.Seconds + element.Offset : element.Sample + advance * element.Speed;
-                var sample = WrapSample(seconds, clip.Duration, clip.Loop != 0);
+                var sample = WrapSample(seconds, clip.Value.Value.Duration, clip.Loop != 0);
                 sources[active] = i;
                 samples[active] = sample;
                 ordered[active++] = new ClipContribution(new ClipHandle((uint)element.Clip, 1), sample, element.Weight, element.Layer, element.Mask);
@@ -324,6 +326,16 @@ namespace SA
                 return sample < 0.0 ? 0.0 : sample > duration ? duration : sample;
             sample %= duration;
             return sample < 0.0 ? sample + duration : sample;
+        }
+
+        static unsafe ReadOnlySpan<T> View<T>(ref BlobArray<T> array) where T : unmanaged =>
+            new ReadOnlySpan<T>(array.GetUnsafePtr(), array.Length);
+
+        internal static AnimationError SampleClip(SharedClipLayoutRef clip, double seconds, ReadOnlySpan<Pose> reference, Span<Pose> output)
+        {
+            ref var layout = ref clip.Value.Value;
+            return SegmentSampling.Sample(layout.Duration, layout.SampleCount, clip.Loop != 0, seconds,
+                View(ref layout.Tracks), View(ref layout.Segments), View(ref layout.Blocks), View(ref layout.Bytes), reference, output);
         }
 
         internal static void CommitSamples(DynamicBuffer<SharedContribution> contributions, ReadOnlySpan<int> source, ReadOnlySpan<double> samples)
@@ -433,7 +445,11 @@ namespace SA
                 var layouts = EntityManager.GetBuffer<SharedClipLayoutRef>(entity);
                 layouts.ResizeUninitialized(clips.Length);
                 for (var i = 0; i < clips.Length; i++)
-                    layouts[i] = new SharedClipLayoutRef { Value = ClipLayout(clips[i].Value, subject, sink) };
+                {
+                    var clip = clips[i].Value;
+                    var layout = ClipLayout(clip, subject, sink);
+                    layouts[i] = new SharedClipLayoutRef { Value = layout, Loop = layout.IsCreated ? clip.Value.Loop : (byte)0 };
+                }
             }
         }
 
@@ -540,7 +556,6 @@ namespace SA
             ref var root = ref builder.ConstructRoot<SharedClipLayout>();
             root.Duration = shared.Duration;
             root.SampleCount = shared.SampleCount;
-            root.Loop = (byte)(shared.Loop ? 1 : 0);
             var tracks = builder.Allocate(ref root.Tracks, shared.Tracks.Length);
             for (var i = 0; i < shared.Tracks.Length; i++)
                 tracks[i] = shared.Tracks[i];
@@ -611,9 +626,6 @@ namespace SA
             [BurstDiscard]
             static void MarkManaged(ref byte native) => native = 0;
 
-            static ReadOnlySpan<T> View<T>(ref BlobArray<T> array) where T : unmanaged =>
-                new ReadOnlySpan<T>(array.GetUnsafePtr(), array.Length);
-
             void Fault(Entity rig, int kind, int first, int second) =>
                 Faults.Enqueue(new SharedFault { Rig = rig, Kind = kind, First = first, Second = second });
 
@@ -677,9 +689,7 @@ namespace SA
                 Span<Pose> decoded = stackalloc Pose[active * CanonicalBones];
                 for (var i = 0; i < active; i++)
                 {
-                    ref var layout = ref layouts[(int)ordered[i].Clip.Slot].Value.Value;
-                    var error = SegmentSampling.Sample(layout.Duration, layout.SampleCount, layout.Loop != 0, ordered[i].SampleSeconds,
-                        View(ref layout.Tracks), View(ref layout.Segments), View(ref layout.Blocks), View(ref layout.Bytes),
+                    var error = SampleClip(layouts[(int)ordered[i].Clip.Slot], ordered[i].SampleSeconds,
                         reference, decoded.Slice(i * CanonicalBones, CanonicalBones));
                     if (error != AnimationError.None)
                     {
@@ -892,11 +902,14 @@ namespace SA
             var everything = skinning.LayoutChanged || !ReferenceEquals(written, matrices);
             written = matrices;
             var rigs = SystemAPI.GetComponentLookup<Rig>(true);
+            var states = SystemAPI.GetComponentLookup<SharedPoseState>(true);
+            var culling = SystemAPI.GetComponentLookup<SharedCulled>(true);
             Dependency = new MeasureJob
             {
                 Timelines = SystemAPI.GetComponentLookup<SharedTimeline>(true),
                 Shaped = SystemAPI.GetComponentLookup<ShapeDriven>(true),
-                States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
+                States = states,
+                Culling = culling,
                 Everything = everything,
                 Rigs = rigs,
                 Limit = matrices.count,
@@ -911,7 +924,8 @@ namespace SA
                 Rigs = rigs,
                 Retargets = SystemAPI.GetComponentLookup<SharedRetarget>(true),
                 Bones = SystemAPI.GetBufferLookup<BoneEntity>(true),
-                States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
+                States = states,
+                Culling = culling,
                 Poses = SystemAPI.GetBufferLookup<SharedCommittedPose>(true),
                 Transforms = SystemAPI.GetComponentLookup<LocalTransform>(true),
                 Uploaded = uploaded.AsReadOnly(),
@@ -978,12 +992,17 @@ namespace SA
             }
         }
 
+        static bool IsCulled(Entity rig, in ComponentLookup<SharedPoseState> states,
+            in ComponentLookup<SharedCulled> culling, out SharedPoseState state) =>
+            states.TryGetComponent(rig, out state) ? state.Culled != 0 : culling.HasComponent(rig) && culling.IsComponentEnabled(rig);
+
         [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
         partial struct MeasureJob : IJobEntity
         {
             [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
             [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
             [ReadOnly] public ComponentLookup<SharedPoseState> States;
+            [ReadOnly] public ComponentLookup<SharedCulled> Culling;
             [ReadOnly] public ComponentLookup<Rig> Rigs;
             public bool Everything;
             public int Limit;
@@ -994,8 +1013,7 @@ namespace SA
                 if (!skin.Value.IsCreated || !Rigs.HasComponent(skin.Rig) ||
                     !Timelines.HasComponent(skin.Rig) || Shaped.HasComponent(skin.Rig))
                     return;
-                var culled = States.TryGetComponent(skin.Rig, out var state) && state.Culled != 0;
-                if (!Everything && culled)
+                if (!Everything && IsCulled(skin.Rig, States, Culling, out _))
                     return;
                 ref var blob = ref skin.Value.Value;
                 var boneCount = blob.Bones.Length;
@@ -1021,6 +1039,7 @@ namespace SA
             [ReadOnly] public ComponentLookup<SharedRetarget> Retargets;
             [ReadOnly] public BufferLookup<BoneEntity> Bones;
             [ReadOnly] public ComponentLookup<SharedPoseState> States;
+            [ReadOnly] public ComponentLookup<SharedCulled> Culling;
             [ReadOnly] public BufferLookup<SharedCommittedPose> Poses;
             [ReadOnly] public ComponentLookup<LocalTransform> Transforms;
             [ReadOnly] public NativeHashMap<Entity, UploadedPalette>.ReadOnly Uploaded;
@@ -1035,8 +1054,7 @@ namespace SA
                     return;
                 ref var blob = ref skin.Value.Value;
                 var boneCount = blob.Bones.Length;
-                States.TryGetComponent(skin.Rig, out var state);
-                var culled = state.Culled != 0;
+                var culled = IsCulled(skin.Rig, States, Culling, out var state);
                 if (culled && Uploaded.TryGetValue(entity, out var previous) && previous.Matches(skin.Rig, blob.Id, boneCount))
                 {
                     new ReadOnlySpan<float4x4>(previous.Matrices.Ptr, boneCount)
@@ -1083,7 +1101,7 @@ namespace SA
                     {
                         Position = Conversions.ToMotion(transform.Position),
                         Rotation = Conversions.ToMotion(transform.Rotation),
-                        Scale = new Float3(transform.Scale, transform.Scale, transform.Scale)
+                        Scale = PaletteScale(transform.Scale)
                     };
                 }
                 return true;
@@ -1100,7 +1118,7 @@ namespace SA
                     {
                         Position = pose.Position,
                         Rotation = pose.Rotation,
-                        Scale = new Float3(pose.Scale.X, pose.Scale.X, pose.Scale.X)
+                        Scale = PaletteScale(pose.Scale.X)
                     };
                 }
                 return true;
@@ -1115,10 +1133,13 @@ namespace SA
                     {
                         Position = Conversions.ToMotion(rest.Position),
                         Rotation = Conversions.ToMotion(rest.Rotation),
-                        Scale = new Float3(rest.Scale.x, rest.Scale.x, rest.Scale.x)
+                        Scale = PaletteScale(rest.Scale.x)
                     };
                 }
             }
+
+            static Float3 PaletteScale(float scale) =>
+                SharedFamilyPose.IsUnitBoneScale(scale) ? Float3.One : new Float3(scale, scale, scale);
 
             static bool Build(ref SkinBlob blob, ReadOnlySpan<int> parents, ReadOnlySpan<Pose> localPose, Span<Affine> palette)
             {

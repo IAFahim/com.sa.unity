@@ -21,6 +21,8 @@ namespace SA
     [DisallowMultipleComponent]
     public class RigAuthoring : MonoBehaviour
     {
+        internal const float DefaultSampleRate = 30f;
+
         public List<AnimationClip> Clips = new List<AnimationClip>();
         public bool DiscoverClips = true;
         [Tooltip("Drop animation models, controllers, clips or folders here. Humanoid packs use this character's Avatar.")]
@@ -31,13 +33,15 @@ namespace SA
         public List<AvatarMask> Masks = new List<AvatarMask>();
         public List<Transform> ExtraBones = new List<Transform>();
         [Tooltip("Baked samples per second. 0 uses each clip's own rate, doubled up to 4x for a clip whose playback between samples would otherwise miss Unity's by more than 0.05 deg or 0.5 mm.")]
-        public float SampleRate;
+        public float SampleRate = DefaultSampleRate;
         public Engine Engine = Engine.Gpu;
         public AnimationClip Autoplay;
         public float TimeScale = 1f;
         [Tooltip("Smooth clip switches by decaying the old pose into the new clip (inertialization) instead of cross-fading. The new clip plays at full speed from the switch. A decay of about 1.9 times a Unity cross-fade's length moves about as fast as that cross-fade.")]
         public bool Inertialize;
         public bool FootIK;
+
+        void Reset() => SampleRate = DefaultSampleRate;
 
         public bool IsInPlace(AnimationClip clip)
         {

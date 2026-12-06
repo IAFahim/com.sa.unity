@@ -7,6 +7,11 @@ namespace SA
 {
     public static class SharedFamilyPose
     {
+        internal static bool IsUnitBoneScale(float scale) => math.abs(scale - 1f) <= 1e-4f;
+
+        internal static bool IsUnitBoneScale(float3 scale) =>
+            IsUnitBoneScale(scale.x) && IsUnitBoneScale(scale.y) && IsUnitBoneScale(scale.z);
+
         public static int BoneCount(EntityManager manager, Entity rig)
         {
             if (!manager.Exists(rig) || !manager.HasComponent<Rig>(rig))

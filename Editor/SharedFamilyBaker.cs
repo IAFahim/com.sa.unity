@@ -606,8 +606,6 @@ namespace SA.Editor
 
     internal class SharedFamilyBaker : Baker<SharedFamilyAuthoring>
     {
-        const float UnitScaleTolerance = 1e-4f;
-
         sealed class FamilyPlan
         {
             public AssetId Family;
@@ -809,7 +807,7 @@ namespace SA.Editor
             for (var b = 0; b < count; b++)
             {
                 var rest = RigBuilder.Local(skeleton[b]);
-                if (!IsUnitScale(SnapScale(rest.Scale)))
+                if (!SharedFamilyPose.IsUnitBoneScale(rest.Scale))
                 {
                     Debug.LogError("SA: " + authoring.name + " at '" + AssetPath(authoring) + "': bone '" + skeleton[b].name + "' has a non-unit rest scale. Fix: freeze scales on the model, then rebake.", authoring);
                     return false;
@@ -1003,21 +1001,6 @@ namespace SA.Editor
             builder.Dispose();
             AddBlobAsset(ref clipBlob, out _);
             return true;
-        }
-
-        static float3 SnapScale(float3 scale)
-        {
-            return new float3(SnapUnit(scale.x), SnapUnit(scale.y), SnapUnit(scale.z));
-        }
-
-        static float SnapUnit(float value)
-        {
-            return Math.Abs(value - 1f) <= UnitScaleTolerance ? 1f : value;
-        }
-
-        static bool IsUnitScale(float3 scale)
-        {
-            return scale.x == 1f && scale.y == 1f && scale.z == 1f;
         }
 
         static bool IsRequired(int role)

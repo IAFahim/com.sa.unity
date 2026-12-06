@@ -412,17 +412,62 @@ namespace SA.Tests
             }
         }
 
-        [Test]
-        public void BurstAndManagedEvaluationProduceIdenticalBits()
+        static float[] PlayLoopOverrides(bool encodedLoop)
+        {
+            const int frames = 33;
+            const double duration = 1.0;
+            using var stage = new Stage { World = new World("SA.SharedFamilyJob.LoopOverrides") };
+            var reference = SharedFamilyBake.CanonicalReferencePoses();
+            var motion = Motion(reference, frames, 0.4f, 0.0);
+            motion[(frames - 1) * Canonical + 1].Position += new Float3(0f, 0.25f, 0f);
+            Assert.IsTrue(SharedFamilyBake.EncodeCanonicalSamples(motion, frames, duration, false, out var nonLooping, out var error), error);
+            var encoded = nonLooping;
+            if (encodedLoop)
+                Assert.IsTrue(SharedFamilyBake.EncodeCanonicalSamples(motion, frames, duration, true, out encoded, out error), error);
+
+            var parents = SmallParents();
+            var table = SmallTable(stage, reference);
+            Entity AddRig(byte[] bytes, bool loop, float sample)
+            {
+                var clip = SharedFamilyBake.MakeClipBlob(bytes, duration, frames, loop);
+                stage.Clips.Add(clip);
+                return Rig(stage, parents, table, new[] { clip }, new[] { 1f }, sample);
+            }
+
+            var looping = AddRig(encoded, true, 0.25f);
+            var clamped = AddRig(encoded, false, 0.25f);
+            var end = AddRig(nonLooping, false, 1f);
+            stage.System = stage.World.GetOrCreateSystemManaged<SharedFamilySystem>();
+            var manager = stage.World.EntityManager;
+            float3 Hips(Entity rig) => manager.GetComponentData<LocalTransform>(manager.GetBuffer<BoneEntity>(rig, true)[1].Value).Position;
+
+            var trace = new List<float>();
+            stage.Step(0f);
+            var quarter = Hips(looping);
+            var last = Hips(end);
+            Assert.AreNotEqual(quarter, last);
+            Record(stage, trace);
+            for (var i = 0; i < 16; i++)
+                stage.Step(1f / 16f);
+            Assert.AreEqual(0.25, manager.GetBuffer<SharedContribution>(looping, true)[0].Sample);
+            Assert.AreEqual(duration, manager.GetBuffer<SharedContribution>(clamped, true)[0].Sample);
+            Assert.AreEqual(quarter, Hips(looping));
+            Assert.AreEqual(last, Hips(clamped));
+            Assert.AreEqual((encodedLoop ? 2 : 1, 1), stage.System.CachedLayouts);
+            Record(stage, trace);
+            return trace.ToArray();
+        }
+
+        static void AssertBurstAndManagedBits(Func<float[]> play)
         {
             var options = BurstCompiler.Options;
             var enabled = options.EnableBurstCompilation;
             try
             {
                 options.EnableBurstCompilation = false;
-                var managed = Play();
+                var managed = play();
                 options.EnableBurstCompilation = true;
-                var burst = Play();
+                var burst = play();
                 Assert.AreEqual(managed.Length, burst.Length);
                 for (var i = 0; i < managed.Length; i++)
                     Assert.AreEqual(BitConverter.SingleToInt32Bits(managed[i]), BitConverter.SingleToInt32Bits(burst[i]), "value " + i);
@@ -432,6 +477,14 @@ namespace SA.Tests
                 options.EnableBurstCompilation = enabled;
             }
         }
+
+        [Test]
+        public void BurstAndManagedEvaluationProduceIdenticalBits() => AssertBurstAndManagedBits(Play);
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BurstAndManagedHonorLoopOverridesForTheSameEncodedClip(bool encodedLoop) =>
+            AssertBurstAndManagedBits(() => PlayLoopOverrides(encodedLoop));
 
         [Test]
         [Explicit(TraceFixtures.RecordReason)]

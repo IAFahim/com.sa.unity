@@ -311,9 +311,7 @@ namespace SA.Shape.Unity
             Span<Pose> decoded = stackalloc Pose[active * CanonicalBones];
             for (var i = 0; i < active; i++)
             {
-                ref var layout = ref layouts[(int)ordered[i].Clip.Slot].Value.Value;
-                var error = SegmentSampling.Sample(layout.Duration, layout.SampleCount, layout.Loop != 0, ordered[i].SampleSeconds,
-                    View(ref layout.Tracks), View(ref layout.Segments), View(ref layout.Blocks), View(ref layout.Bytes),
+                var error = SharedFamilySystem.SampleClip(layouts[(int)ordered[i].Clip.Slot], ordered[i].SampleSeconds,
                     reference, decoded.Slice(i * CanonicalBones, CanonicalBones));
                 if (error != AnimationError.None)
                 {

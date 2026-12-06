@@ -334,7 +334,38 @@ namespace SA.Tests
         }
 
         [Test]
-        public void BonesMovedBeforeAnyClipPlaysReachThePalette()
+        public void ANewCulledRigUploadsAndHoldsTheRestPalette()
+        {
+            TestRigs.RequireGpu();
+            using var scene = SharedFamilyPaletteTests.Scene(false, false);
+            var stage = scene.Stage;
+            var manager = stage.World.EntityManager;
+            var referenceRig = stage.Rigs[0];
+            manager.GetBuffer<SharedContribution>(referenceRig).Clear();
+            scene.Frame(0f);
+            var resting = Uploaded(scene, 0);
+
+            var table = manager.GetComponentData<SharedRetarget>(referenceRig).Value;
+            var rig = SharedFamilyJobTests.Rig(stage, SharedFamilyJobTests.SmallParents(), table,
+                Array.Empty<BlobAssetReference<SharedClipData>>(), Array.Empty<float>(), 0f);
+            var skin = scene.Skins.Count;
+            SharedFamilyPaletteTests.Skin(scene, rig, scene.Blobs[0]);
+            var bone = manager.GetBuffer<BoneEntity>(rig, true)[2].Value;
+            manager.SetComponentData(bone, LocalTransform.FromPosition(new float3(5f, 0f, 0f)));
+            SharedFamilyControl.SetCulled(manager, rig, true);
+
+            Assert.IsFalse(manager.HasComponent<SharedPoseState>(rig));
+            scene.Skinning.Update();
+            scene.Palette.Update();
+            Assert.IsTrue(Same(resting, Uploaded(scene, skin)));
+            scene.Frame(1f / 60f);
+            Assert.IsTrue(Same(resting, Uploaded(scene, skin)));
+        }
+
+        [TestCase(1f)]
+        [TestCase(1.00002f)]
+        [TestCase(0.99998f)]
+        public void BonesMovedBeforeAnyClipPlaysReachThePalette(float scale)
         {
             TestRigs.RequireGpu();
             using var scene = SharedFamilyPaletteTests.Scene(true, false);
@@ -344,10 +375,19 @@ namespace SA.Tests
             scene.Frame(0f);
             scene.Frame(1f / 60f);
             var resting = Uploaded(scene, 0);
-            var bone = manager.GetBuffer<BoneEntity>(rig, true)[2].Value;
+            var bones = manager.GetBuffer<BoneEntity>(rig, true);
+            var scaled = bones[1].Value;
+            var bone = bones[2].Value;
+            manager.SetComponentData(scaled, LocalTransform.FromScale(scale));
             manager.SetComponentData(bone, LocalTransform.FromPosition(new float3(5f, 0f, 0f)));
-            scene.Frame(1f / 60f);
-            Assert.IsFalse(Same(resting, Uploaded(scene, 0)), "a bone moved by IK or code shows before any clip plays");
+            scene.Skinning.Update();
+            scene.Palette.Update();
+            var moved = Uploaded(scene, 0);
+            Assert.IsFalse(Same(resting, moved), "a bone moved by IK or code shows before any clip plays");
+
+            manager.SetComponentData(scaled, LocalTransform.Identity);
+            scene.Palette.Update();
+            Assert.IsTrue(Same(moved, Uploaded(scene, 0)), "the rigid palette treats accepted scales as unit scale");
         }
 
         [TestCase(false)]

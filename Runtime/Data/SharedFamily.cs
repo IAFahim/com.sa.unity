@@ -83,7 +83,6 @@ namespace SA
     {
         public double Duration;
         public int SampleCount;
-        public byte Loop;
         public BlobArray<TrackDescription> Tracks;
         public BlobArray<SegmentRange> Segments;
         public BlobArray<TrackBlock> Blocks;
@@ -106,6 +105,7 @@ namespace SA
     internal struct SharedClipLayoutRef : IBufferElementData
     {
         public BlobAssetReference<SharedClipLayout> Value;
+        public byte Loop;
     }
 
     internal struct SharedPoseState : IComponentData

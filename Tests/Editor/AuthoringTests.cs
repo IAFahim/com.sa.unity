@@ -27,6 +27,19 @@ namespace SA.Tests
         }
 
         [Test]
+        public void NewAndResetRigsUseTheFamilySampleRate()
+        {
+            var root = Own(new GameObject("Character") { hideFlags = HideFlags.HideAndDontSave });
+            var rig = root.AddComponent<RigAuthoring>();
+            Assert.AreEqual(FamilyClips.DefaultSampleRate, rig.SampleRate);
+
+            UnityEditor.EditorJsonUtility.FromJsonOverwrite("{\"SampleRate\":0}", rig);
+            Assert.AreEqual(0f, rig.SampleRate);
+            rig.SendMessage("Reset");
+            Assert.AreEqual(FamilyClips.DefaultSampleRate, rig.SampleRate);
+        }
+
+        [Test]
         public void SetupFindsSkinBonesAndConvertsAllMaterialSlotsInOneAction()
         {
             var root = Own(new GameObject("Character"));

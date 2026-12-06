@@ -95,7 +95,7 @@ namespace SA.Editor
     {
         public const int CanonicalBones = SharedFamilyBake.CanonicalBones;
         public const float CalibrationWarningDegrees = 5f;
-        public const float DefaultSampleRate = 30f;
+        public const float DefaultSampleRate = RigAuthoring.DefaultSampleRate;
 
         public const float InBetweenDegrees = 1.5f;
 
@@ -105,7 +105,6 @@ namespace SA.Editor
 
         public const int JumpProbeSteps = 2 * MaxRateMultiplier;
 
-        const float ScaleTolerance = 1e-4f;
         const int LeftUpperLeg = 48;
         const int RightUpperLeg = 52;
 
@@ -1063,7 +1062,7 @@ namespace SA.Editor
                 if (!keep[parent])
                     continue;
                 var scale = candidates[i].localScale;
-                var unit = Math.Abs(scale.x - 1f) <= ScaleTolerance && Math.Abs(scale.y - 1f) <= ScaleTolerance && Math.Abs(scale.z - 1f) <= ScaleTolerance;
+                var unit = SharedFamilyPose.IsUnitBoneScale(scale);
                 if (!unit && carries[i])
                 {
                     error = "bone '" + candidates[i].name + "' has a non-unit scale; freeze scales on the model.";
