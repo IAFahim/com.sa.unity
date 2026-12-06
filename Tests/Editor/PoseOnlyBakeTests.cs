@@ -23,6 +23,7 @@ namespace SA.Tests
         const string Folder = "Assets/SA.BakeProbe";
         const string WithBones = "SaBakeEntities";
         const string PoseOnly = "SaBakePoseOnly";
+        const string VisualsRig = "SaBakeVisuals";
         const string Attached = "SaBakeAttached";
         const string Cache = "Assets/SceneDependencyCache";
 
@@ -246,6 +247,13 @@ namespace SA.Tests
             var renderTransform = poseOnly.GetComponentInChildren<SkinAuthoring>().transform;
             float4x4 rigFromMesh = poseOnly.transform.worldToLocalMatrix * renderTransform.localToWorldMatrix;
             SceneManager.MoveGameObjectToScene(poseOnly, scene);
+            var visualsRig = Character(VisualsRig, SharedBones.PoseOnly, ref mesh, material, ref clip, false);
+            var visuals = new GameObject("Visuals");
+            visuals.transform.SetParent(visualsRig.transform, false);
+            visuals.AddComponent<MeshFilter>().sharedMesh = mesh;
+            visuals.AddComponent<MeshRenderer>().sharedMaterial = material;
+            visualsRig.GetComponentInChildren<SkinAuthoring>().transform.SetParent(visuals.transform, true);
+            SceneManager.MoveGameObjectToScene(visualsRig, scene);
             SceneManager.MoveGameObjectToScene(Character(Attached, SharedBones.PoseOnly, ref mesh, material, ref clip, true), scene);
             var path = Folder + "/Sub.unity";
             Assert.IsTrue(EditorSceneManager.SaveScene(scene, path), "the sub scene was not saved");
@@ -265,11 +273,39 @@ namespace SA.Tests
                 world.Update();
                 world.EntityManager.CompleteAllTrackedJobs();
                 Check(world, rigFromMesh);
+                CheckVisuals(world);
             }
             finally
             {
                 world.Dispose();
             }
+        }
+
+        static void CheckVisuals(World world)
+        {
+            var manager = world.EntityManager;
+            var rig = Find(manager, VisualsRig);
+            Assert.AreNotEqual(Entity.Null, rig);
+            Assert.IsFalse(manager.HasBuffer<BoneEntity>(rig));
+            var skin = SkinOf(manager, rig);
+            Assert.AreNotEqual(Entity.Null, skin);
+            var visuals = manager.GetComponentData<Parent>(skin).Value;
+            Assert.AreNotEqual(rig, visuals);
+            Assert.AreEqual(rig, manager.GetComponentData<Parent>(visuals).Value);
+
+            var transforms = world.GetOrCreateSystemManaged<TransformSystemGroup>();
+            transforms.AddSystemToUpdateList(world.GetOrCreateSystem<ParentSystem>());
+            transforms.AddSystemToUpdateList(world.GetOrCreateSystem<LocalToWorldSystem>());
+            transforms.SortSystems();
+            transforms.Update();
+            var before = manager.GetComponentData<LocalToWorld>(skin).Position;
+            var translation = new float3(0.5f, -0.75f, 1.25f);
+            var local = manager.GetComponentData<LocalTransform>(visuals);
+            local.Position += translation;
+            manager.SetComponentData(visuals, local);
+            transforms.Update();
+            var after = manager.GetComponentData<LocalToWorld>(skin).Position;
+            Assert.Less(math.distance(before + translation, after), 1e-6f);
         }
 
         static void Check(World world, float4x4 rigFromMesh)

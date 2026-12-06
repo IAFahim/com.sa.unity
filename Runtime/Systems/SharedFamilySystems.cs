@@ -153,6 +153,11 @@ namespace SA
             }
         }
 
+        internal static EntityQueryBuilder LayoutConsumers() => new EntityQueryBuilder(Allocator.Temp)
+            .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedRetarget>()
+            .WithAll<SharedClock, SharedContribution, SharedTableRef, SharedClipLayoutRef>()
+            .WithOptions(EntityQueryOptions.IncludeDisabledEntities);
+
         protected override void OnCreate()
         {
             rigs = new EntityQueryBuilder(Allocator.Temp)
@@ -174,11 +179,7 @@ namespace SA
                 .Build(this);
             changed.SetChangedVersionFilter(new[] { ComponentType.ReadOnly<SharedClipAsset>(), ComponentType.ReadOnly<SharedRetarget>() });
             changed.AddOrderVersionFilter();
-            layoutConsumers = new EntityQueryBuilder(Allocator.Temp)
-                .WithAll<SharedTimeline, Rig, SharedClipAsset, SharedRetarget>()
-                .WithAll<SharedClock, SharedContribution, SharedTableRef, SharedClipLayoutRef>()
-                .WithOptions(EntityQueryOptions.IncludeDisabledEntities)
-                .Build(this);
+            layoutConsumers = LayoutConsumers().Build(this);
             tracked = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<SharedTimeline, SharedPoseState>()
                 .WithNone<ShapeDriven>()
@@ -569,7 +570,8 @@ namespace SA
         }
 
         [BurstCompile(CompileSynchronously = true)]
-        [WithAll(typeof(SharedTimeline))]
+        [WithAll(typeof(SharedTimeline), typeof(SharedRetarget), typeof(SharedClipAsset), typeof(SharedClipLayoutRef),
+            typeof(SharedClock), typeof(SharedContribution))]
         [WithNone(typeof(ShapeDriven), typeof(SharedCulled))]
         partial struct PreparePoseJob : IJobEntity
         {
@@ -591,7 +593,7 @@ namespace SA
         }
 
         [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
-        [WithAll(typeof(SharedTimeline))]
+        [WithAll(typeof(SharedTimeline), typeof(SharedRetarget))]
         [WithNone(typeof(ShapeDriven), typeof(SharedCulled))]
         unsafe partial struct RigJob : IJobEntity
         {
@@ -783,7 +785,7 @@ namespace SA
         }
 
         [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
-        [WithAll(typeof(SharedTimeline), typeof(SharedCulled))]
+        [WithAll(typeof(SharedTimeline), typeof(SharedRetarget), typeof(SharedCulled))]
         [WithNone(typeof(ShapeDriven))]
         partial struct CulledJob : IJobEntity
         {
@@ -823,10 +825,24 @@ namespace SA
     public partial class SharedFamilyPaletteSystem : SystemBase
     {
         const int MaxBones = 512;
+        const byte Restored = 2;
+
+        struct UploadedPalette
+        {
+            public Entity Rig;
+            public Hash128 SkinId;
+            public UnsafeList<float4x4> Matrices;
+
+            public bool Matches(Entity rig, Hash128 skinId, int count) =>
+                Rig == rig && SkinId == skinId && Matrices.Length == count;
+        }
 
         PaletteStaging staging;
+        NativeHashMap<Entity, UploadedPalette> uploaded;
         EntityQuery skins;
+        EntityQueryMask layoutRigs;
         UnityEngine.GraphicsBuffer written;
+        int skinOrder;
 
         internal int StagedMatrices { get; private set; }
 
@@ -837,12 +853,17 @@ namespace SA
         protected override void OnCreate()
         {
             skins = GetEntityQuery(ComponentType.ReadOnly<Skin>(), ComponentType.ReadOnly<SkinBinding>());
+            layoutRigs = SharedFamilySystem.LayoutConsumers().Build(this).GetEntityQueryMask();
             staging = new PaletteStaging();
+            uploaded = new NativeHashMap<Entity, UploadedPalette>(64, Allocator.Persistent);
         }
 
         protected override void OnDestroy()
         {
             CompleteDependency();
+            foreach (var entry in uploaded)
+                entry.Value.Matrices.Dispose();
+            uploaded.Dispose();
             staging.Dispose();
         }
 
@@ -850,6 +871,7 @@ namespace SA
         {
             StagedMatrices = 0;
             UploadCalls = 0;
+            ReleaseRemovedSkins();
             var skinning = World.GetExistingSystemManaged<SkinningSystem>();
             if (skinning == null)
                 return;
@@ -866,7 +888,7 @@ namespace SA
             var bones = SystemAPI.GetBufferLookup<BoneEntity>(true);
             Dependency = new MeasureJob
             {
-                Timelines = SystemAPI.GetComponentLookup<SharedTimeline>(true),
+                LayoutRigs = layoutRigs,
                 Shaped = SystemAPI.GetComponentLookup<ShapeDriven>(true),
                 States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
                 Everything = everything,
@@ -886,18 +908,63 @@ namespace SA
                 States = SystemAPI.GetComponentLookup<SharedPoseState>(true),
                 Poses = SystemAPI.GetBufferLookup<SharedCommittedPose>(true),
                 Transforms = SystemAPI.GetComponentLookup<LocalTransform>(true),
+                Uploaded = uploaded.AsReadOnly(),
                 Offsets = staging.Offsets,
                 Built = staging.Built,
                 Staging = staging.Matrices
             }.ScheduleParallel(skins, Dependency);
             CompleteDependency();
             UploadCalls = staging.Upload(matrices);
+            StoreUploadedPalettes();
+        }
+
+        void ReleaseRemovedSkins()
+        {
+            var order = EntityManager.GetComponentOrderVersion<Skin>();
+            if (skinOrder == order)
+                return;
+            skinOrder = order;
+            if (uploaded.IsEmpty)
+                return;
+            using var entities = uploaded.GetKeyArray(Allocator.Temp);
+            foreach (var entity in entities)
+            {
+                if (EntityManager.HasComponent<Skin>(entity))
+                    continue;
+                uploaded[entity].Matrices.Dispose();
+                uploaded.Remove(entity);
+            }
+        }
+
+        unsafe void StoreUploadedPalettes()
+        {
+            var skinData = GetComponentLookup<Skin>(true);
+            foreach (var range in staging.Ranges)
+            {
+                var built = staging.Built[range.Index];
+                if (built == 0 || built == Restored)
+                    continue;
+                var skin = skinData[range.Entity];
+                var skinId = skin.Value.Value.Id;
+                if (!uploaded.TryGetValue(range.Entity, out var entry) || !entry.Matches(skin.Rig, skinId, range.Count))
+                {
+                    if (entry.Matrices.IsCreated)
+                        entry.Matrices.Dispose();
+                    entry.Rig = skin.Rig;
+                    entry.SkinId = skinId;
+                    entry.Matrices = new UnsafeList<float4x4>(range.Count, Allocator.Persistent);
+                    entry.Matrices.Resize(range.Count, NativeArrayOptions.UninitializedMemory);
+                    uploaded[range.Entity] = entry;
+                }
+                staging.Matrices.AsReadOnlySpan().Slice(staging.Offsets[range.Index], range.Count)
+                    .CopyTo(new Span<float4x4>(entry.Matrices.Ptr, range.Count));
+            }
         }
 
         [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict, FloatPrecision = FloatPrecision.High)]
         partial struct MeasureJob : IJobEntity
         {
-            [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
+            public EntityQueryMask LayoutRigs;
             [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
             [ReadOnly] public ComponentLookup<SharedPoseState> States;
             [ReadOnly] public ComponentLookup<Rig> Rigs;
@@ -906,15 +973,13 @@ namespace SA
             public int Limit;
             public NativeList<PaletteRange>.ParallelWriter Ranges;
 
-            void Execute([EntityIndexInQuery] int index, in Skin skin, in SkinBinding binding)
+            void Execute(Entity entity, [EntityIndexInQuery] int index, in Skin skin, in SkinBinding binding)
             {
-                if (!skin.Value.IsCreated || !Timelines.HasComponent(skin.Rig))
+                if (!skin.Value.IsCreated || !Rigs.HasComponent(skin.Rig) ||
+                    !LayoutRigs.MatchesIgnoreFilter(skin.Rig) || Shaped.HasComponent(skin.Rig))
                     return;
-                if (Shaped.HasComponent(skin.Rig))
-                    return;
-                if (!Everything && States.TryGetComponent(skin.Rig, out var state) && state.Culled != 0)
-                    return;
-                if (!Rigs.HasComponent(skin.Rig))
+                var culled = States.TryGetComponent(skin.Rig, out var state) && state.Culled != 0;
+                if (!Everything && culled)
                     return;
                 ref var blob = ref skin.Value.Value;
                 var boneCount = blob.Bones.Length;
@@ -926,12 +991,12 @@ namespace SA
                 var rigCount = rigReference.Value.Value.Bones.Length;
                 if (rigCount <= 0 || rigCount > MaxBones)
                     return;
-                if (Bones.TryGetBuffer(skin.Rig, out var bones) && bones.Length != rigCount)
+                if (!culled && Bones.TryGetBuffer(skin.Rig, out var bones) && bones.Length != rigCount)
                     return;
                 var start = (int)binding.MatrixBase;
                 if (start <= 0 || start > Limit - boneCount)
                     return;
-                Ranges.AddNoResize(new PaletteRange { Start = start, Count = boneCount, Index = index });
+                Ranges.AddNoResize(new PaletteRange { Start = start, Count = boneCount, Index = index, Entity = entity });
             }
         }
 
@@ -943,17 +1008,26 @@ namespace SA
             [ReadOnly] public ComponentLookup<SharedPoseState> States;
             [ReadOnly] public BufferLookup<SharedCommittedPose> Poses;
             [ReadOnly] public ComponentLookup<LocalTransform> Transforms;
+            [ReadOnly] public NativeHashMap<Entity, UploadedPalette>.ReadOnly Uploaded;
             [ReadOnly] public NativeArray<int> Offsets;
             [NativeDisableParallelForRestriction] public NativeArray<byte> Built;
             [NativeDisableParallelForRestriction] public NativeArray<float4x4> Staging;
 
-            void Execute([EntityIndexInQuery] int index, in Skin skin)
+            void Execute(Entity entity, [EntityIndexInQuery] int index, in Skin skin)
             {
                 var offset = Offsets[index];
                 if (offset < 0)
                     return;
                 ref var blob = ref skin.Value.Value;
                 var boneCount = blob.Bones.Length;
+                var culled = States.TryGetComponent(skin.Rig, out var state) && state.Culled != 0;
+                if (culled && Uploaded.TryGetValue(entity, out var previous) && previous.Matches(skin.Rig, blob.Id, boneCount))
+                {
+                    new ReadOnlySpan<float4x4>(previous.Matrices.Ptr, boneCount)
+                        .CopyTo(Staging.AsSpan().Slice(offset, boneCount));
+                    Built[index] = Restored;
+                    return;
+                }
                 var rigReference = Rigs[skin.Rig];
                 ref var rig = ref rigReference.Value.Value;
                 var rigCount = rig.Bones.Length;
@@ -961,7 +1035,7 @@ namespace SA
                 Span<int> parents = stackalloc int[rigCount];
                 for (var b = 0; b < rigCount; b++)
                     parents[b] = rig.Bones[b].Parent;
-                var entities = Bones.TryGetBuffer(skin.Rig, out var rigBones);
+                var entities = Bones.TryGetBuffer(skin.Rig, out var rigBones) && !culled;
                 if (entities)
                 {
                     for (var b = 0; b < rigCount; b++)

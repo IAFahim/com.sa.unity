@@ -24,7 +24,7 @@ namespace SA.Editor
         public BlobAssetReference<SkinBlob> Skin;
         public AABB Bounds;
         public float4x4 RigFromMesh;
-        public bool Reparent;
+        public bool PoseOnly;
     }
 
     internal class RigBaker : Baker<RigAuthoring>
@@ -282,7 +282,6 @@ namespace SA.Editor
             for (var i = 0; i < skins.Count; i++)
             {
                 var renderer = skins[i].transform;
-                var reparent = poseOnly && renderer != root && renderer.parent != root;
                 var meshFromRig = RigBuilder.MeshFromRig(root, renderer);
                 var skinId = RigBuilder.SkinId(meshes[i], rigId, meshFromRig, skins[i].Bones, root);
                 if (!TryGetBlobAssetReference(skinId, out BlobAssetReference<SkinBlob> skin))
@@ -292,10 +291,10 @@ namespace SA.Editor
                 }
                 skinEntries.Add(new BakedSkin
                 {
-                    Renderer = GetEntity(skins[i], reparent ? TransformUsageFlags.Dynamic | TransformUsageFlags.WorldSpace : TransformUsageFlags.Dynamic),
+                    Renderer = GetEntity(skins[i], TransformUsageFlags.Dynamic),
                     Skin = skin,
-                    RigFromMesh = reparent ? (float4x4)(root.worldToLocalMatrix * renderer.localToWorldMatrix) : default,
-                    Reparent = reparent,
+                    RigFromMesh = poseOnly ? (float4x4)(root.worldToLocalMatrix * renderer.localToWorldMatrix) : default,
+                    PoseOnly = poseOnly,
                     Bounds = RigBuilder.SkinBounds(RigBuilder.ExpandedBounds(skins[i].LocalBounds, meshFromRig, minDelta, maxDelta),
                         meshes[i], ref skin.Value, translationLimits, scaleLimits)
                 });
@@ -387,12 +386,25 @@ namespace SA.Editor
                 {
                     if (!EntityManager.Exists(skin.Renderer))
                         continue;
-                    Bind(ref commands, skin.Renderer, skin, entity);
+                    var reparent = skin.PoseOnly && HasStrippedParent(skin.Renderer, entity);
+                    Bind(ref commands, skin.Renderer, skin, entity, reparent);
                     if (EntityManager.HasBuffer<AdditionalEntitiesBakingData>(skin.Renderer))
                         foreach (var additional in EntityManager.GetBuffer<AdditionalEntitiesBakingData>(skin.Renderer))
-                            Bind(ref commands, additional.Value, skin, entity);
+                            Bind(ref commands, additional.Value, skin, entity, reparent);
                 }
             commands.Playback(EntityManager);
+        }
+
+        bool HasStrippedParent(Entity renderer, Entity rig)
+        {
+            var entity = renderer;
+            while (entity != Entity.Null && entity != rig && EntityManager.HasComponent<TransformAuthoring>(entity))
+            {
+                entity = EntityManager.GetComponentData<TransformAuthoring>(entity).RuntimeParent;
+                if (entity != rig && EntityManager.HasComponent<BakingOnlyEntity>(entity))
+                    return true;
+            }
+            return false;
         }
 
         static void Reparent(ref EntityCommandBuffer commands, Entity renderer, Entity rig, float4x4 rigFromMesh)
@@ -403,11 +415,11 @@ namespace SA.Editor
             commands.AddComponent(renderer, new PostTransformMatrix { Value = rigFromMesh });
         }
 
-        void Bind(ref EntityCommandBuffer commands, Entity renderer, in BakedSkin skin, Entity rig)
+        void Bind(ref EntityCommandBuffer commands, Entity renderer, in BakedSkin skin, Entity rig, bool reparent)
         {
             if (!EntityManager.Exists(renderer))
                 return;
-            if (skin.Reparent)
+            if (reparent)
                 Reparent(ref commands, renderer, rig, skin.RigFromMesh);
             if (!EntityManager.HasComponent<MaterialMeshInfo>(renderer))
                 return;

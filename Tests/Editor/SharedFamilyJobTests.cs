@@ -652,6 +652,41 @@ namespace SA.Tests
             Assert.AreEqual((0, 0), stage.System.CachedLayouts);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ADetachedRetargetStopsLayoutReadersUntilItIsRestored(bool culled)
+        {
+            using var stage = Scene();
+            var manager = stage.World.EntityManager;
+            var rig = stage.Rigs[2];
+            stage.Step(0f);
+            var retarget = manager.GetComponentData<SharedRetarget>(rig);
+            Assert.AreEqual((3, 2), stage.System.CachedLayouts);
+            SharedFamilyControl.SetCulled(manager, rig, culled);
+            stage.Step(1f / 60f);
+            var clock = manager.GetComponentData<SharedClock>(rig);
+            manager.RemoveComponent<SharedRetarget>(rig);
+            var state = manager.GetComponentData<SharedPoseState>(rig);
+            state.BoneCount = 0;
+            manager.SetComponentData(rig, state);
+
+            stage.Step(1f / 60f);
+            Assert.AreEqual(clock.Seconds, manager.GetComponentData<SharedClock>(rig).Seconds);
+            Assert.AreEqual(0, manager.GetComponentData<SharedPoseState>(rig).BoneCount);
+            Assert.AreEqual((2, 2), stage.System.CachedLayouts);
+            manager.DestroyEntity(stage.Rigs[0]);
+            stage.Step(1f / 60f);
+            Assert.AreEqual((2, 1), stage.System.CachedLayouts);
+            Assert.AreEqual(clock.Seconds, manager.GetComponentData<SharedClock>(rig).Seconds);
+
+            manager.AddComponentData(rig, retarget);
+            SharedFamilyControl.SetCulled(manager, rig, false);
+            stage.Step(1f / 60f);
+            Assert.AreEqual((3, 2), stage.System.CachedLayouts);
+            Assert.Greater(manager.GetComponentData<SharedClock>(rig).Seconds, clock.Seconds);
+            Assert.AreEqual(7, manager.GetComponentData<SharedPoseState>(rig).BoneCount);
+        }
+
         [Test]
         [Explicit("Prints the cost of SharedFamilySystem for 1000 rigs of 56 bones")]
         public void CostOfTheSharedFamilySystemPerRig()

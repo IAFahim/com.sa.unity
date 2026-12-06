@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Unity.Collections;
+using Unity.Entities;
 using Unity.Mathematics;
 
 namespace SA
@@ -10,6 +11,7 @@ namespace SA
         public int Start;
         public int Count;
         public int Index;
+        public Entity Entity;
     }
 
     internal sealed class PaletteStaging : IDisposable

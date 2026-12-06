@@ -257,6 +257,66 @@ namespace SA.Tests
 
         [TestCase(false)]
         [TestCase(true)]
+        public void ASharedBoneCannotChangeACulledPaletteWhenItsSlotIsRestored(bool relayout)
+        {
+            TestRigs.RequireGpu();
+            using var scene = SharedFamilyPaletteTests.Scene();
+            var manager = scene.Stage.World.EntityManager;
+            var rig = scene.Stage.Rigs[0];
+            var movingRig = scene.Stage.Rigs[1];
+            var shared = manager.GetBuffer<BoneEntity>(movingRig, true)[2];
+            var bones = manager.GetBuffer<BoneEntity>(rig);
+            bones[3] = shared;
+            scene.Frame(0f);
+            scene.Stage.Step(1f / 60f);
+            var bone = manager.GetComponentData<LocalTransform>(shared.Value);
+            bone.Rotation = quaternion.RotateY(0.8f);
+            manager.SetComponentData(shared.Value, bone);
+            scene.Skinning.Update();
+            scene.Palette.Update();
+            var held = Uploaded(scene, 0);
+            SharedFamilyControl.SetCulled(manager, rig, true);
+            for (var step = 0; step < 4; step++)
+                scene.Frame(1f / 60f);
+            Assert.AreNotEqual(bone.Rotation, manager.GetComponentData<LocalTransform>(shared.Value).Rotation);
+            Assert.IsTrue(Same(held, Uploaded(scene, 0)));
+
+            if (relayout)
+            {
+                var added = SharedFamilyPaletteTests.Blob(41, Canonical, 12);
+                scene.Blobs.Add(added);
+                SharedFamilyPaletteTests.Skin(scene, movingRig, added);
+            }
+            else
+            {
+                manager.RemoveComponent<PoseSlot>(rig);
+                scene.Frame(1f / 60f);
+                Assert.AreEqual(0u, manager.GetComponentData<SkinBinding>(scene.Skins[0]).MatrixBase);
+                manager.AddComponentData(rig, new PoseSlot { Base = -1 });
+            }
+
+            scene.Frame(1f / 60f);
+            Assert.IsTrue(scene.Skinning.LayoutChanged);
+            Assert.IsTrue(Same(held, Uploaded(scene, 0)));
+            scene.Frame(1f / 60f);
+            Assert.AreEqual(relayout ? 50 + 20 + 12 : 50 + 20, scene.Palette.StagedMatrices);
+        }
+
+        [Test]
+        public void ADetachedRetargetDoesNotStageASharedPalette()
+        {
+            TestRigs.RequireGpu();
+            using var scene = SharedFamilyPaletteTests.Scene(false, false);
+            scene.Frame(0f);
+            Assert.AreEqual(7 + 50 + 20, scene.Palette.StagedMatrices);
+            var manager = scene.Stage.World.EntityManager;
+            manager.RemoveComponent<SharedRetarget>(scene.Stage.Rigs[0]);
+            scene.Frame(1f / 60f);
+            Assert.AreEqual(50 + 20, scene.Palette.StagedMatrices);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void PresentationUsesTheCullingDecisionThatProducedThePose(bool hasBones)
         {
             TestRigs.RequireGpu();
