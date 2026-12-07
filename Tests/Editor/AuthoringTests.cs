@@ -38,7 +38,7 @@ namespace SA.Tests
             rig.SampleRate = FamilyClips.DefaultSampleRate;
             UnityEditor.EditorJsonUtility.FromJsonOverwrite(saved, rig);
             Assert.AreEqual(0f, rig.SampleRate);
-            rig.SendMessage("Reset");
+            rig.Reset();
             Assert.AreEqual(FamilyClips.DefaultSampleRate, rig.SampleRate);
         }
 

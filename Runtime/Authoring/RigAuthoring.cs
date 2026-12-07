@@ -41,7 +41,7 @@ namespace SA
         public bool Inertialize;
         public bool FootIK;
 
-        void Reset() => SampleRate = DefaultSampleRate;
+        internal void Reset() => SampleRate = DefaultSampleRate;
 
         public bool IsInPlace(AnimationClip clip)
         {
