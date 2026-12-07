@@ -33,7 +33,10 @@ namespace SA.Tests
             var rig = root.AddComponent<RigAuthoring>();
             Assert.AreEqual(FamilyClips.DefaultSampleRate, rig.SampleRate);
 
-            UnityEditor.EditorJsonUtility.FromJsonOverwrite("{\"SampleRate\":0}", rig);
+            rig.SampleRate = 0f;
+            var saved = UnityEditor.EditorJsonUtility.ToJson(rig);
+            rig.SampleRate = FamilyClips.DefaultSampleRate;
+            UnityEditor.EditorJsonUtility.FromJsonOverwrite(saved, rig);
             Assert.AreEqual(0f, rig.SampleRate);
             rig.SendMessage("Reset");
             Assert.AreEqual(FamilyClips.DefaultSampleRate, rig.SampleRate);

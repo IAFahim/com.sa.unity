@@ -277,6 +277,7 @@ namespace SA.Tests
             AnimationClip clip = null;
             SceneManager.MoveGameObjectToScene(Character(WithBones, SharedBones.Entities, ref mesh, material, ref clip, false), scene);
             var poseOnly = Character(PoseOnly, SharedBones.PoseOnly, ref mesh, material, ref clip, false);
+            poseOnly.GetComponent<RigAuthoring>().SampleRate = 0f;
             var renderTransform = poseOnly.GetComponentInChildren<SkinAuthoring>().transform;
             float4x4 rigFromMesh = poseOnly.transform.worldToLocalMatrix * renderTransform.localToWorldMatrix;
             SceneManager.MoveGameObjectToScene(poseOnly, scene);

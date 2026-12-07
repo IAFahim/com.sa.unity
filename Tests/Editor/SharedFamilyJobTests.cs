@@ -245,7 +245,7 @@ namespace SA.Tests
             return step == 19 ? 0.3f : 1f / 60f;
         }
 
-        static void Record(Stage stage, List<float> trace)
+        static void Record(Stage stage, List<float> trace, int sampleLimit = int.MaxValue)
         {
             var manager = stage.World.EntityManager;
             foreach (var rig in stage.Rigs)
@@ -255,8 +255,8 @@ namespace SA.Tests
                 trace.Add(clock.Tick);
                 trace.Add(clock.Continuity);
                 var contributions = manager.GetBuffer<SharedContribution>(rig);
-                trace.Add((float)contributions[0].Sample);
-                trace.Add((float)contributions[1].Sample);
+                for (var i = 0; i < contributions.Length && i < sampleLimit; i++)
+                    trace.Add((float)contributions[i].Sample);
                 var bones = manager.GetBuffer<BoneEntity>(rig).ToNativeArray(Allocator.Temp);
                 foreach (var bone in bones)
                 {
@@ -283,7 +283,7 @@ namespace SA.Tests
                 {
                     Act(stage, step);
                     stage.Step(Seconds(step));
-                    Record(stage, trace);
+                    Record(stage, trace, sampleLimit: 2);
                 }
             }
             return trace.ToArray();
@@ -412,7 +412,7 @@ namespace SA.Tests
             }
         }
 
-        static float[] PlayLoopOverrides(bool encodedLoop)
+        static float[] PlayLoopOverrides(bool encodedLoop, bool burstEnabled)
         {
             const int frames = 33;
             const double duration = 1.0;
@@ -454,20 +454,22 @@ namespace SA.Tests
             Assert.AreEqual(quarter, Hips(looping));
             Assert.AreEqual(last, Hips(clamped));
             Assert.AreEqual((encodedLoop ? 2 : 1, 1), stage.System.CachedLayouts);
+            foreach (var rig in stage.Rigs)
+                Assert.AreEqual(burstEnabled ? 1 : 0, manager.GetComponentData<SharedPoseState>(rig).Native);
             Record(stage, trace);
             return trace.ToArray();
         }
 
-        static void AssertBurstAndManagedBits(Func<float[]> play)
+        static void AssertBurstAndManagedBits(Func<bool, float[]> play)
         {
             var options = BurstCompiler.Options;
             var enabled = options.EnableBurstCompilation;
             try
             {
                 options.EnableBurstCompilation = false;
-                var managed = play();
+                var managed = play(false);
                 options.EnableBurstCompilation = true;
-                var burst = play();
+                var burst = play(true);
                 Assert.AreEqual(managed.Length, burst.Length);
                 for (var i = 0; i < managed.Length; i++)
                     Assert.AreEqual(BitConverter.SingleToInt32Bits(managed[i]), BitConverter.SingleToInt32Bits(burst[i]), "value " + i);
@@ -479,12 +481,12 @@ namespace SA.Tests
         }
 
         [Test]
-        public void BurstAndManagedEvaluationProduceIdenticalBits() => AssertBurstAndManagedBits(Play);
+        public void BurstAndManagedEvaluationProduceIdenticalBits() => AssertBurstAndManagedBits(_ => Play());
 
         [TestCase(false)]
         [TestCase(true)]
         public void BurstAndManagedHonorLoopOverridesForTheSameEncodedClip(bool encodedLoop) =>
-            AssertBurstAndManagedBits(() => PlayLoopOverrides(encodedLoop));
+            AssertBurstAndManagedBits(burstEnabled => PlayLoopOverrides(encodedLoop, burstEnabled));
 
         [Test]
         [Explicit(TraceFixtures.RecordReason)]

@@ -677,9 +677,9 @@ namespace SA.Editor
                 Debug.LogError("SA: " + authoring.name + " at '" + AssetPath(authoring) + "': RigAuthoring Engine must be Cpu for timeline rigs. Fix: set Engine to Cpu on '" + rig.name + "', then rebake.", authoring);
                 return;
             }
-            if (!(rig.SampleRate > 0f) || !math.isfinite(rig.SampleRate))
+            if (rig.SampleRate < 0f || !math.isfinite(rig.SampleRate))
             {
-                Debug.LogError("SA: " + authoring.name + " at '" + AssetPath(authoring) + "': SampleRate must be greater than 0. Fix: set SampleRate on '" + rig.name + "', then rebake.", authoring);
+                Debug.LogError("SA: " + authoring.name + " at '" + AssetPath(authoring) + "': SampleRate must be finite and at least 0. Fix: set SampleRate on '" + rig.name + "', then rebake.", authoring);
                 return;
             }
             var errors = new List<string>();

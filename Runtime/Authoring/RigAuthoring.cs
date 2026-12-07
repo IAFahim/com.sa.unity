@@ -33,7 +33,7 @@ namespace SA
         public List<AvatarMask> Masks = new List<AvatarMask>();
         public List<Transform> ExtraBones = new List<Transform>();
         [Tooltip("Baked samples per second. 0 uses each clip's own rate, doubled up to 4x for a clip whose playback between samples would otherwise miss Unity's by more than 0.05 deg or 0.5 mm.")]
-        public float SampleRate = DefaultSampleRate;
+        public float SampleRate;
         public Engine Engine = Engine.Gpu;
         public AnimationClip Autoplay;
         public float TimeScale = 1f;
