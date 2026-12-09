@@ -175,6 +175,32 @@ namespace SA.Tests
         }
 
         [Test]
+        public void LongClipRejectionReportsTheAttemptAndTheExactSamplingBudget()
+        {
+            var root = Node("Budget rig", null, Vector3.zero, Quaternion.identity);
+            var authoring = root.gameObject.AddComponent<RigAuthoring>();
+            var skeleton = new List<Transform>();
+            for (var i = 0; i < 69; i++)
+                skeleton.Add(Node("Bone" + i, root, Vector3.zero, Quaternion.identity));
+            var clip = new AnimationClip { name = "Long clip", frameRate = 30f };
+            created.Add(clip);
+            clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 85f, 1f));
+
+            var rigId = RigBuilder.RigId(root, skeleton);
+            using var rejected = RigBuilder.BuildClip(root, skeleton, clip, 120f, rigId, RigBuilder.ClipKey(root, clip, 120f, rigId), out var budget);
+            Assert.IsFalse(rejected.IsCreated);
+            Assert.IsFalse(budget.Fits);
+            Assert.IsTrue(RigBuilder.FitsClipBudget(clip, 120f, 68));
+            Assert.AreEqual(693668L, new RigBuilder.ClipBudget(clip, 120f, 68).Samples);
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Error, "SA: Budget rig: clip 'Long clip' (85 s) exceeds the sampling memory limit at 120 Hz: 69 bones, 10201 frames, 703869 samples, estimated 270285696 bytes requested, 268435456 bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
+            RigBaker.ReportBakeError(authoring, budget.Rejection(clip));
+
+            var unrepresentable = new RigBuilder.ClipBudget(clip, float.MaxValue, 69);
+            Assert.IsFalse(unrepresentable.Fits);
+            StringAssert.Contains("cannot represent the frame count", unrepresentable.Rejection(clip));
+        }
+
+        [Test]
         public void AdaptiveBakeCanAcceptNativeRateWhenTheMaximumRateWouldExceedTheBudget()
         {
             var root = Node("Root", null, Vector3.zero, Quaternion.identity);
