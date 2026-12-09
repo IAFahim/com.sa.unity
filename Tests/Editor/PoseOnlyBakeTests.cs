@@ -334,9 +334,15 @@ namespace SA.Tests
                     var bone = new GameObject("Bone" + i);
                     bone.transform.SetParent(root.transform, false);
                 }
-                var clip = new AnimationClip { name = "Long clip", frameRate = 30f };
+                const string clipName = "Long clip";
+                var clipPath = folder + "/" + clipName + ".anim";
+                var clip = new AnimationClip { name = clipName, frameRate = 30f };
                 clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 85f, 1f));
-                AssetDatabase.CreateAsset(clip, folder + "/Long.anim");
+                AssetDatabase.CreateAsset(clip, clipPath);
+                clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+                Assert.IsTrue(clip != null, "The persisted budget clip could not be loaded.");
+                Assert.IsTrue(clip.name == clipName, "The persisted budget clip name changed.");
+                Assert.IsTrue(clip.length == 85f, "The persisted budget clip duration changed.");
                 var rig = root.AddComponent<RigAuthoring>();
                 rig.Engine = Engine.Cpu;
                 rig.DiscoverClips = false;
