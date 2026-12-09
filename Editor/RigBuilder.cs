@@ -41,14 +41,31 @@ namespace SA.Editor
             return frames >= 0 && frames <= int.MaxValue ? math.max(2, (int)frames) : 0;
         }
 
-        internal static bool FitsClipBudget(AnimationClip clip, float sampleRate, int boneCount)
+        internal readonly struct ClipBudget
         {
-            const long maxBytes = 256L * 1024 * 1024;
-            const long bytesPerSample = 384;
-            var frames = FrameCount(clip, sampleRate);
-            var samples = (long)frames * boneCount;
-            return frames > 0 && samples <= maxBytes / bytesPerSample;
+            const long MaxBytes = 256L * 1024 * 1024;
+            const long BytesPerSample = 384;
+            public readonly float Rate;
+            public readonly int Frames;
+            public readonly int Bones;
+
+            public ClipBudget(AnimationClip clip, float rate, int bones)
+            {
+                Rate = ResolveSampleRate(clip, rate);
+                Frames = FrameCount(clip, Rate);
+                Bones = bones;
+            }
+
+            public long Samples => (long)Frames * Bones;
+            public bool Fits => Frames > 0 && Samples <= MaxBytes / BytesPerSample;
+
+            public string Rejection(AnimationClip clip) => Frames == 0
+                ? FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) cannot represent the frame count at {Rate:R} Hz for {Bones} bones (maximum {int.MaxValue} frames). Lower Sample Rate on Rig Authoring or split the clip.")
+                : FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) exceeds the sampling memory limit at {Rate:R} Hz: {Bones} bones, {Frames} frames, {Samples} samples, estimated {(decimal)Samples * BytesPerSample} bytes requested, {MaxBytes} bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
         }
+
+        internal static bool FitsClipBudget(AnimationClip clip, float sampleRate, int boneCount) =>
+            new ClipBudget(clip, sampleRate, boneCount).Fits;
 
         public static BonePose Local(Transform t) => new BonePose { Position = t.localPosition, Rotation = t.localRotation, Scale = t.localScale };
 
@@ -380,14 +397,18 @@ namespace SA.Editor
             return size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
         }
 
-        public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
+        public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false) =>
+            BuildClipWithBudget(root, skeleton, clip, sampleRate, rigId, id, out _, inPlace, motionBone, notes, footIK);
+
+        internal static BlobAssetReference<Clip> BuildClipWithBudget(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, out ClipBudget budget, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
         {
             var adaptive = !(sampleRate > 0f && float.IsFinite(sampleRate));
             var rate = ResolveSampleRate(clip, sampleRate);
             for (var factor = 1; ; factor *= 2)
             {
                 var attemptRate = rate * factor;
-                if (!FitsClipBudget(clip, attemptRate, skeleton.Count))
+                budget = new ClipBudget(clip, attemptRate, skeleton.Count);
+                if (!budget.Fits)
                     return default;
                 var attemptNotes = notes != null ? new List<string>() : null;
                 var measure = adaptive && factor < MaxRateFactor;

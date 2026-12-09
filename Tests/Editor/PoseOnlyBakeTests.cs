@@ -2,12 +2,16 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Rendering;
 using Unity.Scenes;
+using Unity.Scenes.Editor;
 using Unity.Transforms;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -312,6 +316,160 @@ namespace SA.Tests
             finally
             {
                 world.Dispose();
+            }
+        }
+
+
+        const string BudgetPrefix = "SA: Budget rig: clip 'Long clip'";
+        const string BudgetMismatch = "SA bake probe: the fresh SubScene baker diagnostic differed.";
+        const string BudgetMissing = "SA bake probe: no fresh diagnostic from the SubScene baker.";
+        const string WorkerPrefix = @"\[Worker[0-9]{1,3}\] ";
+        const int MaxFreshLogBytes = 256 * 1024;
+
+        static readonly Regex WorkerBudget = new Regex(@"\A(?<worker>" + WorkerPrefix + ")(?<body>" +
+            Regex.Escape(BudgetPrefix) + @"[^\r\n]*)\z", RegexOptions.CultureInvariant);
+
+        static bool HasBakerOrigin(string stack)
+        {
+            return HasFrame(stack, "SA.Editor.RigBaker", "ReportBakeError") &&
+                HasFrame(stack, "SA.Editor.RigBaker", "Bake") &&
+                HasFrame(stack, "Unity.Scenes.Editor.SubSceneImporter", "OnImportAsset");
+        }
+
+        static bool HasFrame(string stack, string type, string method)
+        {
+            return Regex.IsMatch(stack, @"^[ \t]*(?:" + WorkerPrefix + @")?(?:at[ \t]+)?" +
+                Regex.Escape(type) + "[.:]" + method + @"[ \t]*\(", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        }
+
+        static bool ReadBudgetDiagnostics(FileStream log, long start, string expected)
+        {
+            var size = log.Length - start;
+            Assert.IsTrue(size >= 0 && size <= MaxFreshLogBytes, "SA bake probe: the fresh Editor log range was invalid.");
+            var bytes = new byte[(int)size];
+            log.Position = start;
+            for (var read = 0; read < bytes.Length;)
+            {
+                var count = log.Read(bytes, read, bytes.Length - read);
+                Assert.Greater(count, 0, "SA bake probe: the Editor log changed during capture.");
+                read += count;
+            }
+            var lines = Encoding.UTF8.GetString(bytes).Split('\n');
+            var found = false;
+            for (var i = 0; i < lines.Length - 1; i++)
+            {
+                var hit = WorkerBudget.Match(lines[i].TrimEnd('\r'));
+                if (!hit.Success)
+                    continue;
+                var worker = hit.Groups["worker"].Value;
+                var stack = new StringBuilder();
+                for (var j = i + 1; j < lines.Length - 1 && j <= i + 40; j++)
+                {
+                    var line = lines[j].TrimEnd('\r');
+                    if (line.StartsWith("[Worker", StringComparison.Ordinal) &&
+                        !line.StartsWith(worker, StringComparison.Ordinal))
+                        break;
+                    var body = line.StartsWith(worker, StringComparison.Ordinal) ? line.Substring(worker.Length) : line;
+                    if (body.Length == 0 || body.StartsWith("SA:", StringComparison.Ordinal))
+                        break;
+                    stack.AppendLine(body);
+                }
+                if (!HasBakerOrigin(stack.ToString()))
+                    continue;
+                Assert.IsTrue(string.Equals(expected, hit.Groups["body"].Value, StringComparison.Ordinal), BudgetMismatch);
+                found = true;
+            }
+            return found;
+        }
+
+        [UnityTest]
+        [Timeout(120000)]
+        public IEnumerator RealBakerReportsTheOverBudgetClip()
+        {
+            var folderName = "SA.ClipBudget." + Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + folderName;
+            Scene scene = default;
+            try
+            {
+                scene = NewScene();
+                Assert.IsNotEmpty(AssetDatabase.CreateFolder("Assets", folderName));
+                var root = new GameObject("Budget rig");
+                SceneManager.MoveGameObjectToScene(root, scene);
+                for (var i = 0; i < 69; i++)
+                {
+                    var bone = new GameObject("Bone" + i);
+                    bone.transform.SetParent(root.transform, false);
+                }
+                const string clipName = "Long clip";
+                var clipPath = folder + "/" + clipName + ".anim";
+                var clip = new AnimationClip { name = clipName, frameRate = 30f };
+                clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 85f, 1f));
+                AssetDatabase.CreateAsset(clip, clipPath);
+                clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+                Assert.IsTrue(clip != null, "The persisted budget clip could not be loaded.");
+                Assert.IsTrue(clip.name == clipName, "The persisted budget clip name changed.");
+                Assert.IsTrue(clip.length == 85f, "The persisted budget clip duration changed.");
+                var rig = root.AddComponent<RigAuthoring>();
+                rig.Engine = Engine.Cpu;
+                rig.DiscoverClips = false;
+                rig.SampleRate = 120f;
+                rig.Clips.Add(clip);
+                const string diagnostic = "SA: Budget rig: clip 'Long clip' (85 s) exceeds the sampling memory limit at 120 Hz: 69 bones, 10201 frames, 703869 samples, estimated 270285696 bytes requested, 268435456 bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.";
+                var path = folder + "/Budget.unity";
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                Close(scene);
+                scene = default;
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+
+                var logPath = Application.consoleLogPath;
+                Assert.IsFalse(string.IsNullOrEmpty(logPath), "SA bake probe: the Editor has no console log path.");
+                using var log = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var start = log.Length;
+                var messages = new List<(string Message, string Body)>();
+                void Capture(string message, string stack, LogType type)
+                {
+                    if (type != LogType.Error || !HasBakerOrigin(stack))
+                        return;
+                    var hit = WorkerBudget.Match(message);
+                    var body = hit.Success ? hit.Groups["body"].Value : message;
+                    if (body.StartsWith(BudgetPrefix, StringComparison.Ordinal))
+                        lock (messages)
+                            messages.Add((message, body));
+                }
+
+                EntitySceneImporterDeterminismChecker.Result import;
+                Application.logMessageReceivedThreaded += Capture;
+                try
+                {
+                    import = EntitySceneImporterDeterminismChecker.Check(path);
+                }
+                finally
+                {
+                    Application.logMessageReceivedThreaded -= Capture;
+                }
+                bool found;
+                lock (messages)
+                {
+                    foreach (var message in messages)
+                        LogAssert.Expect(LogType.Error, message.Message);
+                    foreach (var message in messages)
+                        Assert.IsTrue(string.Equals(diagnostic, message.Body, StringComparison.Ordinal), BudgetMismatch);
+                    found = messages.Count != 0;
+                }
+                Assert.IsTrue(import.Success, "SA bake probe: the synchronous SubScene import did not finish successfully.");
+
+                var waited = Stopwatch.StartNew();
+                while (!found && !(found = ReadBudgetDiagnostics(log, start, diagnostic)) && waited.Elapsed.TotalSeconds < 5)
+                    yield return null;
+                Assert.IsTrue(found, BudgetMissing);
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                if (scene.IsValid() && scene.isLoaded)
+                    Close(scene);
+                if (AssetDatabase.IsValidFolder(folder))
+                    AssetDatabase.DeleteAsset(folder);
             }
         }
 

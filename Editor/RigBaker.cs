@@ -29,6 +29,9 @@ namespace SA.Editor
 
     internal class RigBaker : Baker<RigAuthoring>
     {
+        static void ReportBakeError(RigAuthoring authoring, string error) =>
+            Debug.LogError($"SA: {authoring.name}: {error}", authoring);
+
         public override void Bake(RigAuthoring authoring)
         {
             var root = authoring.transform;
@@ -154,12 +157,15 @@ namespace SA.Editor
             }
 
             foreach (var clip in clips)
-                if (!RigBuilder.FitsClipBudget(clip, authoring.SampleRate, skeleton.Count))
-                    errors.Add($"clip '{clip.name}' exceeds the sampling memory limit. Lower SampleRate or shorten the clip.");
+            {
+                var budget = new RigBuilder.ClipBudget(clip, authoring.SampleRate, skeleton.Count);
+                if (!budget.Fits)
+                    errors.Add(budget.Rejection(clip));
+            }
             if (errors.Count > 0)
             {
                 foreach (var error in errors)
-                    Debug.LogError($"SA: {authoring.name}: {error}", authoring);
+                    ReportBakeError(authoring, error);
                 return;
             }
 
@@ -186,10 +192,10 @@ namespace SA.Editor
                 if (!TryGetBlobAssetReference(id, out BlobAssetReference<Clip> asset))
                 {
                     var notes = fit == ClipFit.Fits ? new List<string>() : null;
-                    asset = RigBuilder.BuildClip(root, skeleton, clip, sampleRate, rigId, id, inPlace, authoring.MotionBone, notes, footIK);
+                    asset = RigBuilder.BuildClipWithBudget(root, skeleton, clip, sampleRate, rigId, id, out var budget, inPlace, authoring.MotionBone, notes, footIK);
                     if (!asset.IsCreated)
                     {
-                        Debug.LogError($"SA: {authoring.name}: clip '{clip.name}' exceeds the sampling memory limit. Lower SampleRate or shorten the clip.", authoring);
+                        ReportBakeError(authoring, budget.Rejection(clip));
                         return;
                     }
                     if (notes != null)
