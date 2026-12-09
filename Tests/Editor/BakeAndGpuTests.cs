@@ -186,8 +186,11 @@ namespace SA.Tests
             clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 85f, 1f));
 
             var rigId = RigBuilder.RigId(root, skeleton);
-            using var rejected = RigBuilder.BuildClip(root, skeleton, clip, 120f, rigId, RigBuilder.ClipKey(root, clip, 120f, rigId), out var budget);
-            Assert.IsFalse(rejected.IsCreated);
+            var rejected = RigBuilder.BuildClip(root, skeleton, clip, 120f, rigId, RigBuilder.ClipKey(root, clip, 120f, rigId), out var budget);
+            var createdBlob = rejected.IsCreated;
+            if (createdBlob)
+                rejected.Dispose();
+            Assert.IsFalse(createdBlob);
             Assert.IsFalse(budget.Fits);
             Assert.IsTrue(RigBuilder.FitsClipBudget(clip, 120f, 68));
             Assert.AreEqual(693668L, new RigBuilder.ClipBudget(clip, 120f, 68).Samples);
