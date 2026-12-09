@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using Unity.Collections;
 using Unity.Entities;
@@ -348,7 +349,8 @@ namespace SA.Tests
                 rig.DiscoverClips = false;
                 rig.SampleRate = 120f;
                 rig.Clips.Add(clip);
-                LogAssert.Expect(LogType.Error, "SA: Budget rig: clip 'Long clip' (85 s) exceeds the sampling memory limit at 120 Hz: 69 bones, 10201 frames, 703869 samples, estimated 270285696 bytes requested, 268435456 bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
+                const string diagnostic = "SA: Budget rig: clip 'Long clip' (85 s) exceeds the sampling memory limit at 120 Hz: 69 bones, 10201 frames, 703869 samples, estimated 270285696 bytes requested, 268435456 bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.";
+                LogAssert.Expect(LogType.Error, new Regex(@"\A(?:\[Worker[0-9]{1,3}\] )?" + Regex.Escape(diagnostic) + @"\z", RegexOptions.CultureInvariant));
                 var path = folder + "/Budget.unity";
                 Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
                 Close(scene);
