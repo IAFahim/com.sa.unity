@@ -365,6 +365,8 @@ namespace SA.Tests
         [TestCase(1f)]
         [TestCase(1.00002f)]
         [TestCase(0.99998f)]
+        [TestCase(1.00009f)]
+        [TestCase(0.99991f)]
         public void BonesMovedBeforeAnyClipPlaysReachThePalette(float scale)
         {
             TestRigs.RequireGpu();
@@ -378,12 +380,14 @@ namespace SA.Tests
             var bones = manager.GetBuffer<BoneEntity>(rig, true);
             var scaled = bones[1].Value;
             var bone = bones[2].Value;
+            manager.AddComponentData(bone, new LocalToWorld { Value = float4x4.identity });
             manager.SetComponentData(scaled, LocalTransform.FromScale(scale));
             manager.SetComponentData(bone, LocalTransform.FromPosition(new float3(5f, 0f, 0f)));
             scene.Skinning.Update();
             scene.Palette.Update();
             var moved = Uploaded(scene, 0);
             Assert.IsFalse(Same(resting, moved), "a bone moved by IK or code shows before any clip plays");
+            Assert.AreEqual(float4x4.identity, manager.GetComponentData<LocalToWorld>(bone).Value);
 
             manager.SetComponentData(scaled, LocalTransform.Identity);
             scene.Palette.Update();
