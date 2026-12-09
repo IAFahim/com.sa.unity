@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Entities;
 using UnityEngine;
+using SA.Animation;
 using SA.Shape.Unity;
 using SA.Editor;
 using SA.Motion.Numerics;
