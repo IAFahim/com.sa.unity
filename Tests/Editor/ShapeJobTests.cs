@@ -13,6 +13,7 @@ using UnityEditor;
 using SA.Animation;
 using SA.Animation.Content;
 using SA.Editor;
+using SA.Motion.Mechanics;
 using SA.Motion.Numerics;
 using SA.Motion.Unity;
 using SA.Shape;
