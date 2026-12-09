@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using NUnit.Framework;
 using SA.Editor;
 using Unity.Collections;
@@ -40,6 +41,56 @@ namespace SA.Tests
             Assert.AreEqual(0f, rig.SampleRate);
             rig.Reset();
             Assert.AreEqual(FamilyClips.DefaultSampleRate, rig.SampleRate);
+        }
+
+        [Test]
+        public void APrefabSavedWithoutSampleRateLoadsWithAdaptiveSampling()
+        {
+            var name = "SA_LegacySampleRate_" + System.Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + name;
+            var disk = Path.Combine(Application.dataPath, name);
+            var previousSerialization = UnityEditor.EditorSettings.serializationMode;
+            UnityEditor.AssetDatabase.CreateFolder("Assets", name);
+            try
+            {
+                UnityEditor.EditorSettings.serializationMode = UnityEditor.SerializationMode.ForceText;
+                var rig = Own(new GameObject("LegacyRig")).AddComponent<RigAuthoring>();
+                rig.SampleRate = 47f;
+                rig.TimeScale = 2.5f;
+                var modern = UnityEditor.PrefabUtility.SaveAsPrefabAsset(rig.gameObject, folder + "/Current.prefab");
+                Assert.IsNotNull(modern);
+                Assert.AreEqual(47f, modern.GetComponent<RigAuthoring>().SampleRate);
+
+                var lines = File.ReadAllLines(Path.Combine(disk, "Current.prefab"));
+                var withoutSampleRate = System.Array.FindAll(lines, line => !IsSampleRate(line));
+                Assert.AreEqual(1, lines.Length - withoutSampleRate.Length, "fixture must remove exactly one field");
+
+                var legacyPath = folder + "/Legacy.prefab";
+                var legacyFile = Path.Combine(disk, "Legacy.prefab");
+                File.WriteAllLines(legacyFile, withoutSampleRate);
+                UnityEditor.AssetDatabase.ImportAsset(legacyPath, UnityEditor.ImportAssetOptions.ForceSynchronousImport);
+                Assert.IsFalse(System.Array.Exists(File.ReadAllLines(legacyFile), IsSampleRate), "legacy prefab must omit SampleRate");
+
+                var legacy = UnityEditor.PrefabUtility.LoadPrefabContents(legacyPath);
+                try
+                {
+                    var loaded = legacy.GetComponent<RigAuthoring>();
+                    Assert.IsNotNull(loaded);
+                    Assert.AreEqual(2.5f, loaded.TimeScale, "the other saved field must survive import");
+                    Assert.AreEqual(0f, loaded.SampleRate, "a rig saved without SampleRate must use adaptive sampling");
+                }
+                finally
+                {
+                    UnityEditor.PrefabUtility.UnloadPrefabContents(legacy);
+                }
+            }
+            finally
+            {
+                UnityEditor.EditorSettings.serializationMode = previousSerialization;
+                UnityEditor.AssetDatabase.DeleteAsset(folder);
+            }
+
+            static bool IsSampleRate(string line) => line.TrimStart().StartsWith("SampleRate:", System.StringComparison.Ordinal);
         }
 
         [Test]
