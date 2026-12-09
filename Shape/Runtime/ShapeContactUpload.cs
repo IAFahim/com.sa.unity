@@ -1,9 +1,41 @@
 using System;
 using SA.Animation;
 using SA.Motion.Numerics;
+using Unity.Entities;
+using Unity.Mathematics;
 
 namespace SA.Shape.Unity
 {
+    public struct ShapeReachTarget
+    {
+        public float3 WorldPosition;
+        public byte Enabled;
+    }
+
+    public struct ShapeReachTargets : IComponentData
+    {
+        public ShapeReachTarget LeftHand;
+        public ShapeReachTarget RightHand;
+        public byte PlantFeet;
+    }
+
+    public struct ShapeFootAnchor
+    {
+        public float3 WorldPosition;
+        public quaternion WorldRotation;
+        public float Residual;
+        public byte Planted;
+        internal byte Released;
+    }
+
+    public struct ShapeReachStatus : IComponentData
+    {
+        public ShapeFootAnchor LeftFoot;
+        public ShapeFootAnchor RightFoot;
+        public float LeftHandResidual;
+        public float RightHandResidual;
+    }
+
     public static class ShapeContactUpload
     {
         public static bool MarkerPoint(in RigidPose model, in Affine deformation, Float3 boneOffset, out Float3 point)

@@ -41,3 +41,9 @@ The sharing tests check exact BlobAssetStore reference reuse, partial-overlap/re
 Enable **Extract Root Motion** on Shared Family Authoring to bake a separate planar travel track. On Shape Authoring, **Apply Root Motion** moves the rig transform with this track. A character controller can clear **Apply Root Motion** and consume `ShapeRootMotion.Delta` once per new `Tick` after `ShapeTimelineSystem`. The delta is in actor space. Seek publishes the identity delta. Playback with a paused clock leaves the latest committed tick available for consumers.
 
 Root travel blends the active layer-zero clips. The current thigh and shin lengths determine `StrideScale`, using the mean mapped leg length relative to the canonical clip family. Custom profiles without mapped legs use the shaped hip-height ratio. Changing dimensions affects the next interval of translation. Turning is taken from the clip track.
+
+## Feet and hands
+
+**Bake Foot Contacts** on Shared Family Authoring estimates contact intervals from the source animation on level ground. For clips with supplied contact tracks, set `ShapeReachTargets.PlantFeet` on the entity. A shaped rig holds the sole's world-space position and orientation during each contact using its current segment lengths and deformed sole offset. A contact releases if it cannot stay within 1 cm of its anchor. Seeking or changing clip membership resets the anchors. The contact solve uses a fixed world point and supports the authored humanoid foot markers.
+
+Write `ShapeReachTargets.LeftHand` or `RightHand` with a world-space point and enable the target to reach it each animation tick. Read `ShapeReachStatus` for the error in metres and current foot anchors. A hand target outside the arm's reach clamps at its current reach. Active ragdolls use their physical pose and motion authority.

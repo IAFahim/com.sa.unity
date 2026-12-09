@@ -5,6 +5,7 @@ using UnityEditor;
 using UnityEngine;
 using SA.Animation;
 using SA.Animation.Content;
+using SA.Motion.Legs;
 using SA.Motion.Numerics;
 using Pose = SA.Motion.Numerics.Pose;
 using Quaternion = SA.Motion.Numerics.Quaternion;
@@ -115,6 +116,50 @@ namespace SA.Editor
         };
 
         static Dictionary<string, int> conventions;
+
+        internal static float[] FootContacts(Pose[] samples, int frames, double duration, bool loop)
+        {
+            var parents = SharedFamilyBake.CanonicalParentsArray();
+            var model = new RigidPose[CanonicalBones];
+            var heights = new float2[frames];
+            var ground = float.PositiveInfinity;
+            for (var frame = 0; frame < frames; frame++)
+            {
+                if (RigidMath.Model(parents, samples.AsSpan(frame * CanonicalBones, CanonicalBones), model) != AnimationError.None)
+                    return Array.Empty<float>();
+                var height = new float2();
+                for (var foot = 0; foot < FootMarkers.Length; foot++)
+                {
+                    var marker = FootMarkers[foot];
+                    var bone = model[marker.Bone];
+                    height[foot] = (bone.Position + Quaternion.Rotate(bone.Rotation, marker.Offset)).Y;
+                    ground = math.min(ground, height[foot]);
+                }
+                heights[frame] = height;
+            }
+            var weights = new float[frames * 4];
+            var parameters = LegParams.Contact;
+            var frequency = (float)((frames - 1) / duration);
+            for (var foot = 0; foot < FootMarkers.Length; foot++)
+            {
+                var planted = false;
+                var previous = loop ? heights[frames - 2][foot] : heights[0][foot];
+                for (var pass = 0; pass < (loop ? 2 : 1); pass++)
+                {
+                    for (var frame = 0; frame < (loop ? frames - 1 : frames); frame++)
+                    {
+                        var height = heights[frame][foot];
+                        planted = Planting.Decide(planted, true, height - ground, (height - previous) * frequency,
+                            0f, 0f, 0, 0f, parameters);
+                        weights[frame * 4 + foot] = planted ? 1f : 0f;
+                        previous = height;
+                    }
+                }
+                if (loop)
+                    weights[(frames - 1) * 4 + foot] = weights[foot];
+            }
+            return weights;
+        }
 
         public static bool TryPlan(GameObject character, out FamilyRigPlan plan, out string error) =>
             TryPlan(character, HumanoidTwist.Avatar, out plan, out error);

@@ -2,16 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using NUnit.Framework;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
+using UnityEditor;
 using SA.Animation;
 using SA.Animation.Content;
 using SA.Editor;
 using SA.Motion.Numerics;
+using SA.Motion.Unity;
 using SA.Shape;
 using SA.Shape.Unity;
 using Hash128 = Unity.Entities.Hash128;
@@ -25,6 +28,230 @@ namespace SA.Tests
         const int PaletteSteps = 16;
         const string TraceName = "ShapeTrace.bytes";
         const string PaletteName = "ShapePalette.bytes";
+        const string QuaterniusModel = "Packages/com.humanoid.clips/Models/UAL1_Standard.fbx";
+
+        [TestCase("Walk_Loop")]
+        [TestCase("Jog_Fwd_Loop")]
+        public void FiveQuaterniusShapesPlayTheSameClipWithStableContacts(string clipName)
+        {
+            var mannequin = AssetDatabase.LoadAssetAtPath<UnityEngine.GameObject>(QuaterniusModel);
+            if (mannequin == null)
+                Assert.Ignore("Install the CC0 com.humanoid.clips package to run Quaternius runtime shape checks.");
+            var character = UnityEngine.Object.Instantiate(mannequin);
+            character.name = mannequin.name;
+            try
+            {
+                Assert.IsTrue(FamilyClips.TryPlan(character, out var plan, out var error), error);
+                using (plan)
+                    VerifyQuaterniusShapes(plan, clipName);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(character);
+            }
+        }
+
+        static void VerifyQuaterniusShapes(FamilyRigPlan plan, string clipName)
+        {
+            var clip = Array.Find(AssetDatabase.LoadAllAssetsAtPath(QuaterniusModel),
+                asset => asset is UnityEngine.AnimationClip && asset.name == clipName) as UnityEngine.AnimationClip;
+            Assert.IsNotNull(clip);
+            const float sampleRate = 60f;
+            Assert.IsTrue(FamilyClips.TrySampleFixed(plan, clip, sampleRate, out var samples, out var roots, out _, out var frames,
+                out var error), error);
+            var duration = FamilyClips.EncodedDuration(clip, sampleRate);
+            var contacts = FamilyClips.FootContacts(samples, frames, duration, true);
+            Assert.That(contacts.Length, Is.EqualTo(frames * 4));
+            Assert.IsTrue(SharedFamilyBake.EncodeCanonicalSamples(samples, frames, duration, true, RootPolicy.Planar, roots,
+                Array.Empty<PoseMarker>(), contacts, false, out var encoded, out error), error);
+            using var scene = new Shaped { Stage = new SharedFamilyJobTests.Stage { World = new World("SA.QuaterniusShape") } };
+            var stage = scene.Stage;
+            var manager = stage.World.EntityManager;
+            var table = SharedFamilyJobTests.Table(stage, plan.parents, plan.calibration, plan.canonicalOfBone, plan.HeightRatio, plan.Hips);
+            var sharedClip = SharedFamilyBake.MakeClipBlob(encoded, duration, frames, true);
+            stage.Clips.Add(sharedClip);
+            var definition = QuaterniusShape(scene, plan, table.Value.Target);
+            var shapeNames = new[] { "Default", "Child", "Short and wide", "Tall and thin", "Long legs" };
+            var proportions = new[]
+            {
+                new[] { 1f, 1f, 1f, 1f, 1f, 1f },
+                new[] { 0.75f, 0.86f, 0.93f, 0.91f, 0.97f, 1.23f },
+                new[] { 0.86f, 1.25f, 0.98f, 0.94f, 0.96f, 1f },
+                new[] { 1.17f, 0.81f, 1.05f, 1.04f, 1.04f, 0.94f },
+                new[] { 1f, 1f, 1.25f, 1f, 1f, 1f }
+            };
+            for (var shape = 0; shape < shapeNames.Length; shape++)
+                for (var repeat = 0; repeat < 2; repeat++)
+                {
+                    var rig = Shape(scene, SharedFamilyJobTests.Rig(stage, plan.parents, table, new[] { sharedClip }, new[] { 1f }, 0f),
+                        definition, false);
+                    manager.AddComponentData(rig, LocalTransform.Identity);
+                    manager.AddComponentData(rig, new ShapeRootMotion { ApplyToRig = 1 });
+                    manager.AddComponentData(rig, new ShapeReachTargets { PlantFeet = 1 });
+                    manager.AddComponentData(rig, new ShapeReachStatus());
+                    var channels = manager.GetBuffer<ShapeChannelState>(rig);
+                    for (var channel = 0; channel < proportions[shape].Length; channel++)
+                        Assert.IsTrue(ShapeControl.SetRequested(channels, (uint)(channel + 1), math.log(proportions[shape][channel])));
+                }
+            stage.System = stage.World.GetOrCreateSystemManaged<SharedFamilySystem>();
+            scene.Timeline = stage.World.GetOrCreateSystemManaged<ShapeTimelineSystem>();
+            var pose = new Pose[plan.BoneCount];
+            var models = new RigidPose[plan.BoneCount];
+            var plantedFrames = new int[shapeNames.Length];
+            var maximumError = new float[shapeNames.Length];
+            var leftHand = plan.boneOfCanonical[13];
+            var leftShoulder = plan.boneOfCanonical[11];
+            var contactSheet = clipName == "Walk_Loop" ? new List<string> { "shape,phase,bone,parent,x,y,z" } : null;
+            for (var frame = 0; frame < frames; frame++)
+            {
+                scene.Step(1f / sampleRate);
+                for (var shape = 0; shape < shapeNames.Length; shape++)
+                {
+                    var rig = stage.Rigs[2 * shape];
+                    var twin = stage.Rigs[2 * shape + 1];
+                    var actual = manager.GetBuffer<ShapeDisplayedPose>(rig, true);
+                    var expected = manager.GetBuffer<ShapeDisplayedPose>(twin, true);
+                    for (var bone = 0; bone < plan.BoneCount; bone++)
+                    {
+                        pose[bone] = actual[bone].Value;
+                        Assert.AreEqual(expected[bone].Value, pose[bone], $"{shapeNames[shape]}, frame {frame}, bone {bone}");
+                        Assert.IsTrue(RigidMath.UnitPose(pose[bone]));
+                    }
+                    Assert.AreEqual(AnimationError.None, RigidMath.Model(plan.parents, pose, models));
+                    var reach = manager.GetComponentData<ShapeReachStatus>(rig);
+                    var world = manager.GetComponentData<LocalTransform>(rig).ToMatrix();
+                    var deformations = manager.GetBuffer<ShapeSkinDeformation>(rig, true);
+                    CheckFoot(definition.Value.SupportA, reach.LeftFoot, models, deformations, world,
+                        ref plantedFrames[shape], ref maximumError[shape]);
+                    CheckFoot(definition.Value.SupportB, reach.RightFoot, models, deformations, world,
+                        ref plantedFrames[shape], ref maximumError[shape]);
+                    var targets = manager.GetComponentData<ShapeReachTargets>(rig);
+                    if (frame == 1)
+                    {
+                        var target = models[leftHand].Position * 0.75f + models[leftShoulder].Position * 0.25f;
+                        targets.LeftHand = new ShapeReachTarget { Enabled = 1, WorldPosition = math.transform(world, Conversions.ToUnity(target)) };
+                        manager.SetComponentData(rig, targets);
+                        manager.SetComponentData(twin, targets);
+                    }
+                    if (frame == 2)
+                    {
+                        Assert.That(reach.LeftHandResidual, Is.InRange(0f, 0.01f));
+                        targets.LeftHand = default;
+                        manager.SetComponentData(rig, targets);
+                        manager.SetComponentData(twin, targets);
+                    }
+                    if (contactSheet != null && (frame == 4 || frame == frames / 3 || frame == frames * 2 / 3))
+                        for (var bone = 0; bone < models.Length; bone++)
+                        {
+                            var point = models[bone].Position;
+                            contactSheet.Add(FormattableString.Invariant($"{shapeNames[shape]},{frame},{bone},{plan.parents[bone]},{point.X},{point.Y},{point.Z}"));
+                        }
+                }
+            }
+            for (var shape = 0; shape < shapeNames.Length; shape++)
+            {
+                Assert.That(plantedFrames[shape], Is.GreaterThan(frames / 4), shapeNames[shape]);
+                TestContext.WriteLine(FormattableString.Invariant($"{clipName} {shapeNames[shape]} {plantedFrames[shape]} planted samples {maximumError[shape] * 1000f:F3} mm"));
+            }
+            if (contactSheet != null)
+            {
+                Directory.CreateDirectory("Temp/sa");
+                File.WriteAllLines("Temp/sa/body-shape-walk.csv", contactSheet);
+            }
+        }
+
+        static void CheckFoot(in ShapeMarker sole, in ShapeFootAnchor anchor, RigidPose[] models,
+            DynamicBuffer<ShapeSkinDeformation> deformations, float4x4 world, ref int samples, ref float worst)
+        {
+            if (anchor.Planted == 0)
+                return;
+            Assert.IsTrue(ShapeContactUpload.MarkerPoint(models[sole.Bone], deformations[sole.Bone].Value, sole.Offset, out var point));
+            var distance = math.distance(math.transform(world, Conversions.ToUnity(point)), anchor.WorldPosition);
+            Assert.That(distance, Is.LessThan(0.01f));
+            samples++;
+            worst = math.max(worst, distance);
+        }
+
+        static BlobAssetReference<ShapeDefinitionData> QuaterniusShape(Shaped scene, FamilyRigPlan plan, AssetId target)
+        {
+            var channels = new ShapeChannel[6];
+            for (var channel = 0; channel < channels.Length; channel++)
+                channels[channel] = new ShapeChannel((uint)(channel + 1), -0.4f, 0.4f, 0f, 0f);
+            var offsets = new List<OffsetEffect>();
+            var skin = new List<SkinEffect>();
+            for (var bone = 1; bone < plan.BoneCount; bone++)
+            {
+                var role = plan.canonicalOfBone[bone];
+                var region = role >= 48 ? 2 : role >= 10 ? 3 : role >= 6 ? 5 : 4;
+                offsets.Add(new OffsetEffect(0, bone, Float3.Zero, 1f));
+                if (role == 10 || role == 29 || role == 48 || role == 52)
+                    offsets.Add(new OffsetEffect(1, bone, Float3.Zero, 1f));
+                if (role >= 0 && bone != plan.Hips)
+                    offsets.Add(new OffsetEffect(region, bone, Float3.Zero, 1f));
+                skin.Add(new SkinEffect(0, bone, Float3.One));
+                skin.Add(new SkinEffect(1, bone, new Float3(1f, 0f, 1f)));
+                skin.Add(new SkinEffect(region, bone, Float3.One));
+            }
+            return Definition(scene, 36u, target,
+                new ShapeMarker(plan.boneOfCanonical[50], new Float3(0f, -0.06f, 0.04f)),
+                new ShapeMarker(plan.boneOfCanonical[54], new Float3(0f, -0.06f, 0.04f)),
+                channels, offsets.ToArray(), skin.ToArray(), Array.Empty<ShapeMorph>(), Array.Empty<MorphEffect>());
+        }
+
+        [Test, Explicit]
+        public void CpuFrameForTenThousandShapedAndDefaultRigs()
+        {
+            const int count = 10000;
+            var neutral = CrowdFrameTimes(count, false);
+            var shaped = CrowdFrameTimes(count, true);
+            var machine = UnityEngine.SystemInfo.deviceName + " / " + UnityEngine.SystemInfo.processorType;
+            var result = FormattableString.Invariant($"{machine}: {count} rigs × {Canonical} bones; default median {neutral.x:F3} ms, p95 {neutral.y:F3} ms; shaped median {shaped.x:F3} ms, p95 {shaped.y:F3} ms");
+            TestContext.WriteLine(result);
+            Directory.CreateDirectory("Temp/sa");
+            File.WriteAllText("Temp/sa/body-shape-crowd.txt", result);
+        }
+
+        static double2 CrowdFrameTimes(int count, bool shaped)
+        {
+            using var scene = new Shaped { Stage = new SharedFamilyJobTests.Stage { World = new World("SA.ShapeCrowd") } };
+            var stage = scene.Stage;
+            var manager = stage.World.EntityManager;
+            var reference = SharedFamilyBake.CanonicalReferencePoses();
+            var parents = SharedFamilyBake.CanonicalParentsArray();
+            var table = SharedFamilyJobTests.FullTable(stage, reference, parents);
+            var clip = SharedFamilyJobTests.Clip(stage, reference, 61, 1d, 0.4f, 0d);
+            var prototype = SharedFamilyJobTests.Rig(stage, parents, table, new[] { clip }, new[] { 1f }, 0f);
+            if (shaped)
+            {
+                Shape(scene, prototype, FullShape(scene, table), false);
+                Assert.IsTrue(ShapeControl.SetRequested(manager.GetBuffer<ShapeChannelState>(prototype), 11u, 1f));
+            }
+            using var entities = new NativeArray<Entity>(count - 1, Allocator.TempJob);
+            manager.Instantiate(prototype, entities);
+            stage.System = stage.World.GetOrCreateSystemManaged<SharedFamilySystem>();
+            scene.Timeline = stage.World.GetOrCreateSystemManaged<ShapeTimelineSystem>();
+            const int warmup = 12;
+            var samples = new double[40];
+            var watch = new Stopwatch();
+            for (var step = 0; step < warmup + samples.Length; step++)
+            {
+                watch.Restart();
+                scene.Step(1f / 60f);
+                watch.Stop();
+                if (step >= warmup)
+                    samples[step - warmup] = watch.Elapsed.TotalMilliseconds;
+            }
+            if (shaped)
+            {
+                Assert.That(ShapeTimelineSystem.LastEntityCount, Is.EqualTo(count));
+                Assert.That(manager.GetComponentData<ShapePoseState>(prototype).Native, Is.EqualTo(1));
+                Assert.That(manager.GetComponentData<ShapeState>(prototype).Revision, Is.GreaterThan(0));
+            }
+            else
+                Assert.That(manager.GetComponentData<SharedPoseState>(prototype).Native, Is.EqualTo(1));
+            Array.Sort(samples);
+            return new double2((samples[19] + samples[20]) * 0.5d, samples[37]);
+        }
 
         [Test]
         public void ExtractedRootUsesLegLengthAndCrossesTheLoopInBothDirections()

@@ -102,9 +102,9 @@ namespace SA.Tests
             return blob;
         }
 
-        static BlobAssetReference<SharedRetargetData> Table(Stage stage, int[] parents, Pose[] calibration, int[] sourceMap, float heightRatio)
+        internal static BlobAssetReference<SharedRetargetData> Table(Stage stage, int[] parents, Pose[] calibration, int[] sourceMap, float heightRatio, int hips = 1)
         {
-            Assert.IsTrue(SharedFamilyBake.CompileTableBytes(parents, calibration, sourceMap, 1, 1, heightRatio, out var bytes, out var error), error);
+            Assert.IsTrue(SharedFamilyBake.CompileTableBytes(parents, calibration, sourceMap, 1, hips, heightRatio, out var bytes, out var error), error);
             var blob = SharedFamilyBake.MakeTableBlob(bytes, parents, calibration, out error);
             Assert.IsTrue(blob.IsCreated, error);
             stage.Tables.Add(blob);
