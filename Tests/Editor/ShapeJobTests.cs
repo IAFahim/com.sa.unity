@@ -69,7 +69,10 @@ namespace SA.Tests
             using var scene = new Shaped { Stage = new SharedFamilyJobTests.Stage { World = new World("SA.QuaterniusShape") } };
             var stage = scene.Stage;
             var manager = stage.World.EntityManager;
-            var table = SharedFamilyJobTests.Table(stage, plan.parents, plan.calibration, plan.canonicalOfBone, plan.HeightRatio, plan.Hips);
+            Assert.AreEqual(AnimationError.None,
+                RetargetFile.Encode(plan.binding, plan.canonicalParents, plan.canonicalReference, plan.rows, out var tableBytes));
+            var table = FamilyClipRuntimeCheck.TableBlob(plan, tableBytes);
+            stage.Tables.Add(table);
             var sharedClip = SharedFamilyBake.MakeClipBlob(encoded, duration, frames, true);
             stage.Clips.Add(sharedClip);
             var definition = QuaterniusShape(scene, plan, table.Value.Target);

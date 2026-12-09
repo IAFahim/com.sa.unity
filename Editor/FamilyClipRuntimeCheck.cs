@@ -113,7 +113,7 @@ namespace SA.Editor
             }
         }
 
-        static BlobAssetReference<SharedRetargetData> TableBlob(FamilyRigPlan plan, byte[] tableBytes)
+        internal static BlobAssetReference<SharedRetargetData> TableBlob(FamilyRigPlan plan, byte[] tableBytes)
         {
             using var builder = new BlobBuilder(Allocator.Temp);
             ref var data = ref builder.ConstructRoot<SharedRetargetData>();
