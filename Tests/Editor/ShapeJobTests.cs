@@ -30,6 +30,7 @@ namespace SA.Tests
         const string TraceName = "ShapeTrace.bytes";
         const string PaletteName = "ShapePalette.bytes";
         const string QuaterniusModel = "Packages/com.humanoid.clips/Models/UAL1_Standard.fbx";
+        const string EvidenceDirectory = "Logs/SA.Shape";
 
         [TestCase("Walk_Loop")]
         [TestCase("Jog_Fwd_Loop")]
@@ -104,7 +105,7 @@ namespace SA.Tests
             var leftShoulder = plan.boneOfCanonical[11];
             var contactSheet = clipName == "Walk_Loop" ? new List<string> { "shape,phase,bone,parent,role,x,y,z" } : null;
             if (contactSheet != null)
-                Directory.CreateDirectory("Temp/sa");
+                Directory.CreateDirectory(EvidenceDirectory);
             for (var frame = 0; frame < frames; frame++)
             {
                 scene.Step(1f / sampleRate);
@@ -160,13 +161,13 @@ namespace SA.Tests
                 TestContext.WriteLine(FormattableString.Invariant($"{clipName} {shapeNames[shape]} {plantedFrames[shape]} planted samples {maximumError[shape] * 1000f:F3} mm"));
             }
             if (contactSheet != null)
-                File.WriteAllLines("Temp/sa/body-shape-walk.csv", contactSheet);
+                File.WriteAllLines(Path.Combine(EvidenceDirectory, "body-shape-walk.csv"), contactSheet);
         }
 
         static void WriteMeshFrame(FamilyRigPlan plan, RigidPose[] models, DynamicBuffer<ShapeSkinDeformation> deformations,
             int shape, int frame)
         {
-            using var output = new StreamWriter($"Temp/sa/body-shape-walk-{shape}-{frame}.obj");
+            using var output = new StreamWriter(Path.Combine(EvidenceDirectory, $"body-shape-walk-{shape}-{frame}.obj"));
             var firstVertex = 1;
             foreach (var renderer in plan.Character.GetComponentsInChildren<UnityEngine.SkinnedMeshRenderer>())
             {
@@ -267,8 +268,8 @@ namespace SA.Tests
             var machine = UnityEngine.SystemInfo.deviceName + " / " + UnityEngine.SystemInfo.processorType;
             var result = FormattableString.Invariant($"{machine}: {count} rigs × {Canonical} bones; default median {neutral.x:F3} ms, p95 {neutral.y:F3} ms; shaped median {shaped.x:F3} ms, p95 {shaped.y:F3} ms");
             TestContext.WriteLine(result);
-            Directory.CreateDirectory("Temp/sa");
-            File.WriteAllText("Temp/sa/body-shape-crowd.txt", result);
+            Directory.CreateDirectory(EvidenceDirectory);
+            File.WriteAllText(Path.Combine(EvidenceDirectory, "body-shape-crowd.txt"), result);
         }
 
         static double2 CrowdFrameTimes(int count, bool shaped)
