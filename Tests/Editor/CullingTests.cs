@@ -333,11 +333,12 @@ namespace SA.Tests
                     Assert.LessOrEqual(math.cmax(math.abs(committed[i][column] - restored[i][column])), 1e-5f);
         }
 
-        [Test]
-        public void ANewCulledRigUploadsAndHoldsTheRestPalette()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ANewCulledRigUploadsAndHoldsTheRestPalette(bool reuseSkin)
         {
             TestRigs.RequireGpu();
-            using var scene = SharedFamilyPaletteTests.Scene(false, false);
+            using var scene = SharedFamilyPaletteTests.Scene(true, false);
             var stage = scene.Stage;
             var manager = stage.World.EntityManager;
             var referenceRig = stage.Rigs[0];
@@ -345,11 +346,22 @@ namespace SA.Tests
             scene.Frame(0f);
             var resting = Uploaded(scene, 0);
 
+            var previousBone = manager.GetBuffer<BoneEntity>(referenceRig, true)[2].Value;
+            manager.SetComponentData(previousBone, LocalTransform.FromPosition(new float3(-3f, 0f, 0f)));
+            scene.Palette.Update();
+            Assert.IsFalse(Same(resting, Uploaded(scene, 0)));
+
             var table = manager.GetComponentData<SharedRetarget>(referenceRig).Value;
             var rig = SharedFamilyJobTests.Rig(stage, SharedFamilyJobTests.SmallParents(), table,
                 Array.Empty<BlobAssetReference<SharedClipData>>(), Array.Empty<float>(), 0f);
             var skin = scene.Skins.Count;
-            SharedFamilyPaletteTests.Skin(scene, rig, scene.Blobs[0]);
+            var newSkin = SharedFamilyPaletteTests.Skin(scene, rig, scene.Blobs[0]);
+            if (reuseSkin)
+            {
+                manager.SetComponentData(scene.Skins[0], manager.GetComponentData<Skin>(newSkin));
+                manager.DestroyEntity(newSkin);
+                skin = 0;
+            }
             var bone = manager.GetBuffer<BoneEntity>(rig, true)[2].Value;
             manager.SetComponentData(bone, LocalTransform.FromPosition(new float3(5f, 0f, 0f)));
             SharedFamilyControl.SetCulled(manager, rig, true);
