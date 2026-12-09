@@ -177,6 +177,14 @@ namespace SA.Tests
         [Test]
         public void LongClipRejectionReportsTheAttemptAndTheExactSamplingBudget()
         {
+            var methods = typeof(RigBuilder).GetMethods(System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+            var compatible = System.Array.FindAll(methods, m => m.Name == "BuildClip" && m.GetParameters().Length >= 6);
+            Assert.AreEqual(1, compatible.Length, "Showcase must find one BuildClip entry point.");
+            var parameters = compatible[0].GetParameters();
+            for (var i = 6; i < parameters.Length; i++)
+                Assert.IsTrue(parameters[i].HasDefaultValue, parameters[i].Name);
+
             var root = Node("Budget rig", null, Vector3.zero, Quaternion.identity);
             var skeleton = new List<Transform>();
             for (var i = 0; i < 69; i++)
@@ -186,7 +194,7 @@ namespace SA.Tests
             clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 85f, 1f));
 
             var rigId = RigBuilder.RigId(root, skeleton);
-            var rejected = RigBuilder.BuildClip(root, skeleton, clip, 120f, rigId, RigBuilder.ClipKey(root, clip, 120f, rigId), out var budget);
+            var rejected = RigBuilder.BuildClipWithBudget(root, skeleton, clip, 120f, rigId, RigBuilder.ClipKey(root, clip, 120f, rigId), out var budget);
             var createdBlob = rejected.IsCreated;
             if (createdBlob)
                 rejected.Dispose();

@@ -192,7 +192,7 @@ namespace SA.Editor
                 if (!TryGetBlobAssetReference(id, out BlobAssetReference<Clip> asset))
                 {
                     var notes = fit == ClipFit.Fits ? new List<string>() : null;
-                    asset = RigBuilder.BuildClip(root, skeleton, clip, sampleRate, rigId, id, out var budget, inPlace, authoring.MotionBone, notes, footIK);
+                    asset = RigBuilder.BuildClipWithBudget(root, skeleton, clip, sampleRate, rigId, id, out var budget, inPlace, authoring.MotionBone, notes, footIK);
                     if (!asset.IsCreated)
                     {
                         ReportBakeError(authoring, budget.Rejection(clip));

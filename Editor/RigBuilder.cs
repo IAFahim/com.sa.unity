@@ -398,9 +398,9 @@ namespace SA.Editor
         }
 
         public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false) =>
-            BuildClip(root, skeleton, clip, sampleRate, rigId, id, out _, inPlace, motionBone, notes, footIK);
+            BuildClipWithBudget(root, skeleton, clip, sampleRate, rigId, id, out _, inPlace, motionBone, notes, footIK);
 
-        public static BlobAssetReference<Clip> BuildClip(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, out ClipBudget budget, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
+        internal static BlobAssetReference<Clip> BuildClipWithBudget(Transform root, List<Transform> skeleton, AnimationClip clip, float sampleRate, Hash128 rigId, Hash128 id, out ClipBudget budget, bool inPlace = false, Transform motionBone = null, List<string> notes = null, bool footIK = false)
         {
             var adaptive = !(sampleRate > 0f && float.IsFinite(sampleRate));
             var rate = ResolveSampleRate(clip, sampleRate);
