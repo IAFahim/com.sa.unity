@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
 using SA.Animation;

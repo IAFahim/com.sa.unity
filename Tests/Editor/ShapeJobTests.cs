@@ -226,8 +226,8 @@ namespace SA.Tests
                 Shape(scene, prototype, FullShape(scene, table), false);
                 Assert.IsTrue(ShapeControl.SetRequested(manager.GetBuffer<ShapeChannelState>(prototype), 11u, 1f));
             }
-            using var entities = new NativeArray<Entity>(count - 1, Allocator.TempJob);
-            manager.Instantiate(prototype, entities);
+            using (var entities = new NativeArray<Entity>(count - 1, Allocator.Temp))
+                manager.Instantiate(prototype, entities);
             stage.System = stage.World.GetOrCreateSystemManaged<SharedFamilySystem>();
             scene.Timeline = stage.World.GetOrCreateSystemManaged<ShapeTimelineSystem>();
             const int warmup = 12;
