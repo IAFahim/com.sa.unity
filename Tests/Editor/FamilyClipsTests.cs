@@ -1153,6 +1153,104 @@ namespace SA.Tests
             }
         }
 
+        [Test, Explicit("Read-only diagnostic for issue 18; not a parity gate.")]
+        public void GeneratedFootGoalsFreshHistoryAndOriginDiagnostic()
+        {
+            var clip = MuscleClip("Issue18StrideWithTravel", 1f,
+                ("Left Upper Leg Front-Back", t => 0.5f * Mathf.Sin(2f * Mathf.PI * t)),
+                ("Right Upper Leg Front-Back", t => -0.5f * Mathf.Sin(2f * Mathf.PI * t)),
+                ("Left Lower Leg Stretch", t => 0.4f * Mathf.Cos(2f * Mathf.PI * t)),
+                ("LeftFootT.x", _ => 0.08f), ("LeftFootT.y", t => 0.12f + 0.05f * t), ("LeftFootT.z", t => 0.25f * t),
+                ("LeftFootQ.w", _ => 1f),
+                ("RightFootT.x", _ => -0.08f), ("RightFootT.y", _ => 0.1f), ("RightFootT.z", t => -0.2f * t),
+                ("RightFootQ.w", _ => 1f),
+                ("RootT.y", _ => 1f), ("RootT.z", t => 0.6f * t), ("RootQ.w", _ => 1f));
+            var bones = new[] { "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase", "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase" };
+            try
+            {
+                Assert.IsTrue(clip.isHumanMotion, "The generated clip must take the real Humanoid path.");
+                (Vector3 p, UnityEngine.Quaternion q)[] Observe(bool rootMotion, float time, float? prior, Vector3 offset, bool resetBeforeSolve, bool footIK = true)
+                {
+                    var rig = HumanoidRig(0.5f, out var avatar);
+                    try
+                    {
+                        Assert.IsTrue(avatar.isValid && avatar.isHuman);
+                        var animator = rig.GetComponent<Animator>();
+                        animator.applyRootMotion = rootMotion;
+                        var transforms = rig.GetComponentsInChildren<Transform>(true);
+                        var rest = Array.ConvertAll(transforms, t => (t.localPosition, t.localRotation, t.localScale));
+                        var targets = Array.ConvertAll(bones, name => FindDeep(rig.transform, Prefix + name));
+                        Assert.IsTrue(Array.TrueForAll(targets, t => t != null));
+                        using var goals = footIK ? FootGoals.Create(animator, clip) : null;
+                        if (footIK)
+                            Assert.IsNotNull(goals);
+                        void Restore()
+                        {
+                            for (var i = 0; i < transforms.Length; i++)
+                            {
+                                transforms[i].SetLocalPositionAndRotation(rest[i].localPosition, rest[i].localRotation);
+                                transforms[i].localScale = rest[i].localScale;
+                            }
+                        }
+                        void Capture(float t, bool reset)
+                        {
+                            if (reset)
+                                Restore();
+                            goals?.Evaluate(t);
+                            Restore();
+                            clip.SampleAnimation(rig, t);
+                            goals?.Apply();
+                        }
+                        if (prior.HasValue)
+                            Capture(prior.Value, false);
+                        rig.transform.position += offset;
+                        Capture(time, resetBeforeSolve);
+                        return Array.ConvertAll(targets, t => (t.position, t.rotation));
+                    }
+                    finally
+                    {
+                        UnityEngine.Object.DestroyImmediate(rig);
+                        UnityEngine.Object.DestroyImmediate(avatar);
+                    }
+                }
+                void Compare(string label, (Vector3 p, UnityEngine.Quaternion q)[] a, (Vector3 p, UnityEngine.Quaternion q)[] b)
+                {
+                    for (var i = 0; i < a.Length; i++)
+                    {
+                        var r = UnityEngine.Quaternion.Inverse(a[i].q) * b[i].q;
+                        var degrees = 2f * Mathf.Atan2(new Vector3(r.x, r.y, r.z).magnitude, Mathf.Abs(r.w)) * Mathf.Rad2Deg;
+                        var cm = 100f * Vector3.Distance(a[i].p, b[i].p);
+                        Assert.IsTrue(float.IsFinite(degrees) && float.IsFinite(cm), label + "/" + bones[i]);
+                        TestContext.WriteLine(FormattableString.Invariant($"{label},{bones[i]},{degrees:R},{cm:R}"));
+                    }
+                }
+                TestContext.WriteLine("scenario,bone,rotation_deg,position_cm");
+                foreach (var mode in new[] { false, true })
+                {
+                    const float time = .53f;
+                    var zero = Vector3.zero;
+                    var far = new Vector3(3f, .25f, -2f);
+                    var fresh = Observe(mode, time, null, zero, false);
+                    var freshReset = Observe(mode, time, null, zero, true);
+                    var priorEarly = Observe(mode, time, .17f, zero, false);
+                    var priorLate = Observe(mode, time, .79f, zero, false);
+                    var prefix = mode ? "root-motion-on/" : "root-motion-off/";
+                    Compare(prefix + "fresh-control", fresh, freshReset);
+                    Compare(prefix + "raw-vs-IK-witness", fresh, Observe(mode, time, null, zero, false, false));
+                    Compare(prefix + "early-history", fresh, priorEarly);
+                    Compare(prefix + "late-history", fresh, priorLate);
+                    Compare(prefix + "early-after-pre-reset", freshReset, Observe(mode, time, .17f, zero, true));
+                    Compare(prefix + "late-after-pre-reset", freshReset, Observe(mode, time, .79f, zero, true));
+                    Compare(prefix + "offset-after-late-history", priorLate, Observe(mode, time, .79f, far, false));
+                    Compare(prefix + "offset-then-pre-reset", freshReset, Observe(mode, time, .79f, far, true));
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(clip);
+            }
+        }
+
         static Transform FindDeep(Transform parent, string name)
         {
             foreach (var t in parent.GetComponentsInChildren<Transform>(true))
