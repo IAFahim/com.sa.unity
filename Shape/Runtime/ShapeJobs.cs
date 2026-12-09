@@ -560,8 +560,8 @@ namespace SA.Shape.Unity
                 var right = MapLimb(rows, RightUpperLeg);
                 var weights = ContactWeights(contributions, layouts, sources, samples);
                 var worldRotation = new quaternion(math.orthonormalize(new float3x3(world)));
-                var leftSole = definition.SupportA.Bone == left.End ? definition.SupportA : definition.SupportB;
-                var rightSole = definition.SupportA.Bone == right.End ? definition.SupportA : definition.SupportB;
+                var leftSole = MarkerForFoot(rows, left.End, definition.SupportA, definition.SupportB);
+                var rightSole = MarkerForFoot(rows, right.End, definition.SupportA, definition.SupportB);
                 SolveFoot(ref reach.LeftFoot, weights.x, left, leftSole, world, inverseWorld, worldRotation,
                     skin, rows, pose, models, solved, solvedModels);
                 SolveFoot(ref reach.RightFoot, weights.y, right, rightSole, world, inverseWorld, worldRotation,
@@ -576,11 +576,27 @@ namespace SA.Shape.Unity
             reach.RightHandResidual = SolveHand(targets.RightHand, RightUpperArm, world, inverseWorld, rows, pose, models, solved, solvedModels);
         }
 
+        static ShapeMarker MarkerForFoot(ReadOnlySpan<RetargetRow> rows, int foot, in ShapeMarker first, in ShapeMarker second)
+        {
+            if (IsOnFoot(rows, first.Bone, foot))
+                return first;
+            return IsOnFoot(rows, second.Bone, foot) ? second : new ShapeMarker(-1, Float3.Zero);
+        }
+
+        static bool IsOnFoot(ReadOnlySpan<RetargetRow> rows, int marker, int foot)
+        {
+            if (foot <= 0 || (uint)marker >= (uint)rows.Length)
+                return false;
+            while (marker > foot)
+                marker = rows[marker].Parent;
+            return marker == foot;
+        }
+
         static void SolveFoot(ref ShapeFootAnchor anchor, float weight, in ShapeLimb limb, in ShapeMarker sole,
             float4x4 world, float4x4 inverseWorld, quaternion worldRotation, ReadOnlySpan<Affine> skin,
             ReadOnlySpan<RetargetRow> rows, Span<Pose> pose, Span<RigidPose> models, Span<Pose> solved, Span<RigidPose> solvedModels)
         {
-            if (weight < 0.5f || limb.End == 0 || sole.Bone != limb.End || sole.Bone >= skin.Length)
+            if (weight < 0.5f || limb.End == 0 || (uint)sole.Bone >= (uint)skin.Length)
             {
                 anchor = default;
                 return;
@@ -588,10 +604,13 @@ namespace SA.Shape.Unity
             if (anchor.Released != 0)
                 return;
             var foot = models[limb.End];
+            if (!ShapeContactUpload.MarkerPoint(models[sole.Bone], skin[sole.Bone], sole.Offset, out var point))
+            {
+                anchor = default;
+                return;
+            }
             if (anchor.Planted == 0)
             {
-                if (!ShapeContactUpload.MarkerPoint(foot, skin[sole.Bone], sole.Offset, out var point))
-                    return;
                 anchor.WorldPosition = math.transform(world, Conversions.ToUnity(point));
                 anchor.WorldRotation = math.mul(worldRotation, Conversions.ToUnity(foot.Rotation));
                 anchor.Planted = 1;
@@ -599,14 +618,11 @@ namespace SA.Shape.Unity
             }
             var localRotation = Conversions.ToMotion(math.mul(math.inverse(worldRotation), anchor.WorldRotation));
             var localPoint = Conversions.ToMotion(math.transform(inverseWorld, anchor.WorldPosition));
-            if (!ShapeContactUpload.AnkleTarget(sole, skin, localPoint, localRotation, out var ankle))
-            {
-                anchor = default;
-                return;
-            }
+            var soleInAnkle = Quaternion.Rotate(Quaternion.InverseUnit(foot.Rotation), point - foot.Position);
+            var ankle = localPoint - Quaternion.Rotate(localRotation, soleInAnkle);
             var target = new ShapeContactTarget(ankle, models[limb.Middle].Position, localRotation);
             var error = ShapeContactUpload.Reach(rows, pose, limb, target, solvedModels, solved, out _);
-            if (error != AnimationError.None || !ShapeContactUpload.MarkerPoint(solvedModels[limb.End], skin[sole.Bone], sole.Offset, out var reached))
+            if (error != AnimationError.None || !ShapeContactUpload.MarkerPoint(solvedModels[sole.Bone], skin[sole.Bone], sole.Offset, out var reached))
             {
                 anchor = default;
                 return;

@@ -101,7 +101,7 @@ namespace SA.Tests
             var maximumError = new float[shapeNames.Length];
             var leftHand = plan.boneOfCanonical[13];
             var leftShoulder = plan.boneOfCanonical[11];
-            var contactSheet = clipName == "Walk_Loop" ? new List<string> { "shape,phase,bone,parent,x,y,z" } : null;
+            var contactSheet = clipName == "Walk_Loop" ? new List<string> { "shape,phase,bone,parent,role,x,y,z" } : null;
             for (var frame = 0; frame < frames; frame++)
             {
                 scene.Step(1f / sampleRate);
@@ -144,7 +144,7 @@ namespace SA.Tests
                         for (var bone = 0; bone < models.Length; bone++)
                         {
                             var point = models[bone].Position;
-                            contactSheet.Add(FormattableString.Invariant($"{shapeNames[shape]},{frame},{bone},{plan.parents[bone]},{point.X},{point.Y},{point.Z}"));
+                            contactSheet.Add(FormattableString.Invariant($"{shapeNames[shape]},{frame},{bone},{plan.parents[bone]},{plan.canonicalOfBone[bone]},{point.X},{point.Y},{point.Z}"));
                         }
                 }
             }
@@ -192,9 +192,14 @@ namespace SA.Tests
                 skin.Add(new SkinEffect(1, bone, new Float3(1f, 0f, 1f)));
                 skin.Add(new SkinEffect(region, bone, Float3.One));
             }
+            var reference = new RigidPose[plan.BoneCount];
+            Assert.AreEqual(AnimationError.None, RigidMath.Model(plan.parents, plan.calibration, reference));
+            var left = plan.boneOfCanonical[51] > 0 ? plan.boneOfCanonical[51] : plan.boneOfCanonical[50];
+            var right = plan.boneOfCanonical[55] > 0 ? plan.boneOfCanonical[55] : plan.boneOfCanonical[54];
+            var leftOffset = Quaternion.Rotate(Quaternion.InverseUnit(reference[left].Rotation), new Float3(0f, -reference[left].Position.Y, 0f));
+            var rightOffset = Quaternion.Rotate(Quaternion.InverseUnit(reference[right].Rotation), new Float3(0f, -reference[right].Position.Y, 0f));
             return Definition(scene, 36u, target,
-                new ShapeMarker(plan.boneOfCanonical[50], new Float3(0f, -0.06f, 0.04f)),
-                new ShapeMarker(plan.boneOfCanonical[54], new Float3(0f, -0.06f, 0.04f)),
+                new ShapeMarker(left, leftOffset), new ShapeMarker(right, rightOffset),
                 channels, offsets.ToArray(), skin.ToArray(), Array.Empty<ShapeMorph>(), Array.Empty<MorphEffect>());
         }
 
