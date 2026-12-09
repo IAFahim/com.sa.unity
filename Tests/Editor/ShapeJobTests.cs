@@ -9,6 +9,7 @@ using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
 using SA.Animation;
+using SA.Animation.Content;
 using SA.Editor;
 using SA.Motion.Numerics;
 using SA.Shape;
@@ -24,6 +25,61 @@ namespace SA.Tests
         const int PaletteSteps = 16;
         const string TraceName = "ShapeTrace.bytes";
         const string PaletteName = "ShapePalette.bytes";
+
+        [Test]
+        public void ExtractedRootUsesLegLengthAndCrossesTheLoopInBothDirections()
+        {
+            using var scene = new Shaped { Stage = new SharedFamilyJobTests.Stage { World = new World("SA.ShapeRoot") } };
+            var stage = scene.Stage;
+            var reference = SharedFamilyBake.CanonicalReferencePoses();
+            var parents = SharedFamilyBake.CanonicalParentsArray();
+            var table = SharedFamilyJobTests.FullTable(stage, reference, parents);
+            var frames = new Pose[reference.Length * 2];
+            reference.CopyTo(frames, 0);
+            reference.CopyTo(frames, reference.Length);
+            var roots = new[] { RigidPose.Identity, new RigidPose(new Float3(0f, 0f, 1f), Quaternion.Identity) };
+            Assert.IsTrue(SharedFamilyBake.EncodeCanonicalSamples(frames, 2, 1d, true, RootPolicy.Planar, roots,
+                Array.Empty<PoseMarker>(), true, out var encoded, out var error), error);
+            var clip = SharedFamilyBake.MakeClipBlob(encoded, 1d, 2, true);
+            stage.Clips.Add(clip);
+            var definition = Definition(scene, 10u, table.Value.Target,
+                new ShapeMarker(50, new Float3(0f, -0.1f, 0f)), new ShapeMarker(54, new Float3(0f, -0.1f, 0f)),
+                new[] { new ShapeChannel(7u, 0f, 1f, 0f, 0f) },
+                new[] { new OffsetEffect(0, 49, Float3.Zero, math.log(1.2f)), new OffsetEffect(0, 50, Float3.Zero, math.log(1.2f)),
+                    new OffsetEffect(0, 53, Float3.Zero, math.log(1.2f)), new OffsetEffect(0, 54, Float3.Zero, math.log(1.2f)) },
+                Array.Empty<SkinEffect>(), Array.Empty<ShapeMorph>(), Array.Empty<MorphEffect>());
+            var rig = Shape(scene, SharedFamilyJobTests.Rig(stage, parents, table, new[] { clip }, new[] { 1f }, 0.9f), definition, false);
+            var manager = stage.World.EntityManager;
+            manager.AddComponentData(rig, LocalTransform.Identity);
+            manager.AddComponentData(rig, new ShapeRootMotion { ApplyToRig = 1 });
+            stage.System = stage.World.GetOrCreateSystemManaged<SharedFamilySystem>();
+            scene.Timeline = stage.World.GetOrCreateSystemManaged<ShapeTimelineSystem>();
+
+            scene.Step(0.2f);
+            var neutral = manager.GetComponentData<ShapeRootMotion>(rig);
+            Assert.That(neutral.StrideScale, Is.EqualTo(1f).Within(0.00001f));
+            Assert.That(neutral.Delta.Position.Z, Is.EqualTo(0.2f).Within(0.00001f));
+            Assert.That(manager.GetComponentData<LocalTransform>(rig).Position.z, Is.EqualTo(0.2f).Within(0.00001f));
+
+            Assert.IsTrue(ShapeControl.SetRequested(manager.GetBuffer<ShapeChannelState>(rig), 7u, 1f));
+            var contributions = manager.GetBuffer<SharedContribution>(rig);
+            var reverse = contributions[0];
+            reverse.Speed = -1f;
+            contributions[0] = reverse;
+            scene.Step(0.2f);
+            var longer = manager.GetComponentData<ShapeRootMotion>(rig);
+            Assert.That(longer.StrideScale, Is.EqualTo(1.2f).Within(0.00001f));
+            Assert.That(longer.Delta.Position.Z, Is.EqualTo(-0.24f).Within(0.00001f));
+            Assert.That(manager.GetComponentData<LocalTransform>(rig).Position.z, Is.EqualTo(-0.04f).Within(0.00001f));
+            Assert.That(longer.Tick, Is.GreaterThan(neutral.Tick));
+
+            var clock = manager.GetComponentData<SharedClock>(rig);
+            SharedFamilyControl.Seek(ref clock, 0.55f);
+            manager.SetComponentData(rig, clock);
+            scene.Step(0.2f);
+            Assert.That(manager.GetComponentData<ShapeRootMotion>(rig).Delta.Position.Length, Is.Zero);
+            Assert.That(manager.GetComponentData<LocalTransform>(rig).Position.z, Is.EqualTo(-0.04f).Within(0.00001f));
+        }
 
         internal sealed class Shaped : IDisposable
         {

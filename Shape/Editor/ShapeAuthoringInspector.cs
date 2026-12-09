@@ -20,6 +20,7 @@ namespace SA.Shape.Unity.Editor
             serializedObject.Update();
             EditorGUILayout.PropertyField(serializedObject.FindProperty("Family"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("Definition"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("ApplyRootMotion"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("LivePhysical"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("MassPolicy"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("Wardrobe"), true);
@@ -32,6 +33,8 @@ namespace SA.Shape.Unity.Editor
                 return;
             }
             var family = authoring.Family != null ? authoring.Family : authoring.GetComponent<SharedFamilyAuthoring>();
+            if (authoring.ApplyRootMotion && family != null && !family.ExtractRootMotion)
+                EditorGUILayout.HelpBox("Enable Extract Root Motion on Shared Family to move this rig from its clips.", MessageType.Info);
             var rig = family != null && family.Rig != null ? family.Rig : authoring.GetComponent<RigAuthoring>();
             if (family == null || rig == null)
             {

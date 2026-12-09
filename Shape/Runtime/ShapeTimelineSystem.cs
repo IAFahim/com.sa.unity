@@ -32,6 +32,7 @@ namespace SA.Shape.Unity
         internal const int RemapFault = 13;
         internal const int SmoothFault = 14;
         internal const int InvalidClipFault = 15;
+        internal const int RootMotionFault = 16;
 
         EntityQuery rigs;
         EntityQuery fresh;
@@ -244,6 +245,7 @@ namespace SA.Shape.Unity
                 PostTransforms = GetComponentLookup<PostTransformMatrix>(),
                 Physicals = GetComponentLookup<ShapePhysical>(),
                 Contacts = GetComponentLookup<ShapeContactState>(),
+                RootMotions = GetComponentLookup<ShapeRootMotion>(),
                 Deformations = GetBufferLookup<ShapeSkinDeformation>(),
                 MorphWeights = GetBufferLookup<ShapeMorphWeight>(),
                 SerialRigs = boneOwnership.Serial,
@@ -324,6 +326,7 @@ namespace SA.Shape.Unity
                     : kind == SampleFault ? "SA: shape clip sample failed (" + error + ")."
                     : kind == BlendFault ? "SA: shape blend failed (" + error + ")."
                     : kind == RemapFault ? "SA: shape retarget failed (" + error + ")."
+                    : kind == RootMotionFault ? "SA: shape root motion failed (" + error + "). Kept the last frame."
                     : "SA: shape timeline smoothing failed (" + error + ").";
                 Warn(kind, fault.Rig.Index, message);
             }

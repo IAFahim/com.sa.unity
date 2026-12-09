@@ -36,3 +36,8 @@ Verification
 ------------
 
 The sharing tests check exact BlobAssetStore reference reuse, partial-overlap/reordered tables, independent masks, stable layouts and validation, sample-affecting key changes, same-file sub-asset IDs, Entities world save/load, and independently advancing characters evaluated by CPU and GPU. Existing blend/playback/bake/GPU-parity tests remain part of the regular SA suite. Explicit performance benchmarks compile with the new asset tables; old timings remain historical until measured again.
+## Root travel for shaped rigs
+
+Enable **Extract Root Motion** on Shared Family Authoring to bake a separate planar travel track. On Shape Authoring, **Apply Root Motion** moves the rig transform with this track. A character controller can clear **Apply Root Motion** and consume `ShapeRootMotion.Delta` once per new `Tick` after `ShapeTimelineSystem`. The delta is in actor space. Seek publishes the identity delta. Playback with a paused clock leaves the latest committed tick available for consumers.
+
+Root travel blends the active layer-zero clips. The current thigh and shin lengths determine `StrideScale`, using the mean mapped leg length relative to the canonical clip family. Custom profiles without mapped legs use the shaped hip-height ratio. Changing dimensions affects the next interval of translation. Turning is taken from the clip track.

@@ -61,6 +61,7 @@ namespace SA.Shape.Unity
         [NativeDisableParallelForRestriction] public ComponentLookup<PostTransformMatrix> PostTransforms;
         [NativeDisableParallelForRestriction] public ComponentLookup<ShapePhysical> Physicals;
         [NativeDisableParallelForRestriction] public ComponentLookup<ShapeContactState> Contacts;
+        [NativeDisableParallelForRestriction] public ComponentLookup<ShapeRootMotion> RootMotions;
         [NativeDisableParallelForRestriction] public BufferLookup<ShapeSkinDeformation> Deformations;
         [NativeDisableParallelForRestriction] public BufferLookup<ShapeMorphWeight> MorphWeights;
         public NativeQueue<SharedFault>.ParallelWriter Faults;
@@ -263,7 +264,9 @@ namespace SA.Shape.Unity
                 Fault(entity, ShapeTimelineSystem.InvalidClipFault, 0, 0);
                 return;
             }
-            var publishGeometry = state.HasGeometry == 0 || shapeChanged;
+            var hasRootMotion = RootMotions.HasComponent(entity);
+            var rootMotion = hasRootMotion ? RootMotions[entity] : default;
+            var publishGeometry = state.HasGeometry == 0 || shapeChanged || (hasRootMotion && !(rootMotion.StrideScale > 0f));
             var geometry = state.Geometry;
             Span<Float3> evaluatedOffsets = stackalloc Float3[publishGeometry ? boneCount : 0];
             Span<float> evaluatedScales = stackalloc float[publishGeometry ? boneCount : 0];
@@ -356,6 +359,37 @@ namespace SA.Shape.Unity
                 clock.Tick++;
             var frame = new AnimationFrame(clock.Tick, 0, clock.Continuity, clock.Seconds, advance, clock.Transition,
                 seek || pausedChange ? FrameMode.Seek : FrameMode.Advance, 0.1f);
+            var moveRig = false;
+            var rigTransform = default(LocalTransform);
+            if (hasRootMotion)
+            {
+                if (publishGeometry)
+                    rootMotion.StrideScale = StrideScale(rows, rigModels, reference, geometry.Retarget.HeightRatio);
+                rootMotion.Tick = clock.Tick;
+                rootMotion.Delta = RigidPose.Identity;
+                if (advance > 0f)
+                {
+                    var error = BlendRootMotion(contributions, layouts, sources.Slice(0, active), advance,
+                        rootMotion.StrideScale, out rootMotion.Delta);
+                    if (error != AnimationError.None)
+                    {
+                        Fault(entity, ShapeTimelineSystem.RootMotionFault, (int)error, 0);
+                        return;
+                    }
+                    moveRig = rootMotion.ApplyToRig != 0 && Transforms.HasComponent(entity);
+                    if (moveRig)
+                    {
+                        rigTransform = Transforms[entity];
+                        rigTransform.Position = rigTransform.TransformPoint(Conversions.ToUnity(rootMotion.Delta.Position));
+                        rigTransform.Rotation = math.normalize(math.mul(rigTransform.Rotation, Conversions.ToUnity(rootMotion.Delta.Rotation)));
+                        if (!math.all(math.isfinite(rigTransform.Position)) || !math.all(math.isfinite(rigTransform.Rotation.value)))
+                        {
+                            Fault(entity, ShapeTimelineSystem.RootMotionFault, (int)AnimationError.InvalidFrame, 0);
+                            return;
+                        }
+                    }
+                }
+            }
             Span<BoneFrameState> boneScratch = stackalloc BoneFrameState[boneCount];
             Span<Pose> destinationScratch = stackalloc Pose[boneCount];
             Span<Pose> neutralScratch = stackalloc Pose[boneCount];
@@ -381,6 +415,8 @@ namespace SA.Shape.Unity
                 Fault(entity, SmoothFault, (int)smooth, 0);
                 return;
             }
+            if (action == FrameAction.Reused)
+                return;
             if (publishGeometry)
             {
                 state.Geometry = geometry;
@@ -457,6 +493,82 @@ namespace SA.Shape.Unity
                 channels[i] = new ShapeChannelState { Id = channels[i].Id, Requested = channels[i].Requested, Value = nextParameters[i].Value, Velocity = nextParameters[i].Velocity };
             shapeStateData = shapeState;
             clockData = clock;
+            if (hasRootMotion)
+                RootMotions[entity] = rootMotion;
+            if (moveRig)
+                Transforms[entity] = rigTransform;
+        }
+
+        static float StrideScale(ReadOnlySpan<RetargetRow> rows, ReadOnlySpan<RigidPose> model,
+            ReadOnlySpan<Pose> canonical, float fallback)
+        {
+            const int leftUpperLeg = 48;
+            const int rightUpperLeg = 52;
+            var left = MapLimb(rows, leftUpperLeg);
+            var right = MapLimb(rows, rightUpperLeg);
+            var length = LimbLength(model, left) + LimbLength(model, right);
+            var referenceLength = CanonicalLegLength(canonical, leftUpperLeg, left)
+                + CanonicalLegLength(canonical, rightUpperLeg, right);
+            return length > 1e-5f && referenceLength > 1e-5f ? length / referenceLength : fallback;
+        }
+
+        static ShapeLimb MapLimb(ReadOnlySpan<RetargetRow> rows, int canonicalUpper)
+        {
+            var upper = 0;
+            var middle = 0;
+            var end = 0;
+            for (var i = 1; i < rows.Length; i++)
+            {
+                var role = rows[i].Source - canonicalUpper;
+                if (role == 0)
+                    upper = i;
+                else if (role == 1)
+                    middle = i;
+                else if (role == 2)
+                    end = i;
+            }
+            return upper > 0 && middle > upper && end > middle ? new ShapeLimb(upper, middle, end) : default;
+        }
+
+        static float LimbLength(ReadOnlySpan<RigidPose> model, in ShapeLimb limb) =>
+            (model[limb.Middle].Position - model[limb.Upper].Position).Length
+            + (model[limb.End].Position - model[limb.Middle].Position).Length;
+
+        static float CanonicalLegLength(ReadOnlySpan<Pose> canonical, int upper, in ShapeLimb limb) =>
+            limb.End > 0 ? canonical[upper + 1].Position.Length + canonical[upper + 2].Position.Length : 0f;
+
+        static AnimationError BlendRootMotion(in DynamicBuffer<SharedContribution> contributions,
+            in DynamicBuffer<SharedClipLayoutRef> layouts, ReadOnlySpan<int> sources, float advance, float scale, out RigidPose result)
+        {
+            result = RigidPose.Identity;
+            var totalWeight = 0d;
+            var position = double3.zero;
+            var rotation = double4.zero;
+            foreach (var source in sources)
+            {
+                var contribution = contributions[source];
+                if (contribution.Layer != 0)
+                    continue;
+                var clip = layouts[contribution.Clip];
+                ref var layout = ref clip.Value.Value;
+                var interval = RigidPose.Identity;
+                if (layout.RootMotion.Length != 0)
+                {
+                    var seconds = contribution.Sample + advance * contribution.Speed;
+                    var error = RootMotion.Delta(View(ref layout.RootMotion), layout.Duration, contribution.Sample, seconds,
+                        clip.Loop != 0, scale, out interval);
+                    if (error != AnimationError.None)
+                        return error;
+                }
+                var direction = Conversions.ToUnity(interval.Rotation).value;
+                position += (double3)Conversions.ToUnity(interval.Position) * contribution.Weight;
+                rotation += (double4)(direction.w < 0f ? -direction : direction) * contribution.Weight;
+                totalWeight += contribution.Weight;
+            }
+            if (totalWeight > 0d)
+                result = new RigidPose(Conversions.ToMotion((float3)(position / totalWeight)),
+                    Conversions.ToMotion(new quaternion(math.normalizesafe((float4)(rotation / totalWeight), quaternion.identity.value))));
+            return result.IsValid ? AnimationError.None : AnimationError.InvalidFrame;
         }
 
     }

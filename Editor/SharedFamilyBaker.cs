@@ -740,7 +740,7 @@ namespace SA.Editor
                 var contributions = AddBuffer<SharedContribution>(entity);
                 for (var i = 0; i < clips.Count; i++)
                 {
-                    if (!BakeClip(sampler, clips[i], plan, out var clipBlob))
+                    if (!BakeClip(sampler, clips[i], plan, authoring.ExtractRootMotion, out var clipBlob))
                         return;
                     clipAssets.Add(new SharedClipAsset { Value = clipBlob });
                     contributions.Add(new SharedContribution
@@ -962,7 +962,8 @@ namespace SA.Editor
             return -1;
         }
 
-        bool BakeClip(FamilyRigPlan sampler, AnimationClip clip, FamilyPlan plan, out BlobAssetReference<SharedClipData> clipBlob)
+        bool BakeClip(FamilyRigPlan sampler, AnimationClip clip, FamilyPlan plan, bool extractRootMotion,
+            out BlobAssetReference<SharedClipData> clipBlob)
         {
             clipBlob = default;
             if (!FamilyClips.TrySample(sampler, clip, out var samples, out var root, out var start, out var frames, out var error))
@@ -970,7 +971,7 @@ namespace SA.Editor
                 Debug.LogError("SA: clip '" + clip.name + "' at '" + AssetDatabase.GetAssetPath(clip) + "': sampling failed (" + error + "). Fix: check the clip import settings, then rebake.", clip);
                 return false;
             }
-            for (var f = 0; f < frames; f++)
+            for (var f = 0; !extractRootMotion && f < frames; f++)
             {
                 var hips = samples[f * SharedFamilyBake.CanonicalBones + 1];
                 if (!RigidMath.TryCompose(start, root[f], out var heading)
@@ -981,7 +982,12 @@ namespace SA.Editor
                 }
                 samples[f * SharedFamilyBake.CanonicalBones + 1] = new Pose { Position = placed.Position, Rotation = Quaternion.Normalize(placed.Rotation), Scale = Float3.One };
             }
-            if (!SharedFamilyBake.EncodeCanonicalSamples(samples, frames, FamilyClips.EncodedDuration(clip, FamilyClips.DefaultSampleRate), clip.isLooping, out var bytes, out error))
+            var duration = FamilyClips.EncodedDuration(clip, FamilyClips.DefaultSampleRate);
+            var encoded = extractRootMotion
+                ? SharedFamilyBake.EncodeCanonicalSamples(samples, frames, duration, clip.isLooping, RootPolicy.Planar,
+                    root, Array.Empty<PoseMarker>(), true, out var bytes, out error)
+                : SharedFamilyBake.EncodeCanonicalSamples(samples, frames, duration, clip.isLooping, out bytes, out error);
+            if (!encoded)
             {
                 Debug.LogError("SA: clip '" + clip.name + "' at '" + AssetDatabase.GetAssetPath(clip) + "': family encode failed (" + error + "). Fix: check the clip for scaled or invalid bones, then rebake.", clip);
                 return false;
@@ -990,7 +996,7 @@ namespace SA.Editor
             ref var data = ref builder.ConstructRoot<SharedClipData>();
             data.Family = plan.Family;
             data.Artifact = ContentIdentity.Hash(bytes);
-            data.Duration = FamilyClips.EncodedDuration(clip, FamilyClips.DefaultSampleRate);
+            data.Duration = duration;
             data.SampleCount = frames;
             data.BoneCount = SharedFamilyBake.CanonicalBones;
             data.Loop = (byte)(clip.isLooping ? 1 : 0);

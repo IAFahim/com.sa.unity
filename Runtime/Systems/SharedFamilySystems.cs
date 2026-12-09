@@ -559,6 +559,12 @@ namespace SA
             var tracks = builder.Allocate(ref root.Tracks, shared.Tracks.Length);
             for (var i = 0; i < shared.Tracks.Length; i++)
                 tracks[i] = shared.Tracks[i];
+            if (shared.RootPolicy != RootPolicy.None)
+            {
+                var rootMotion = builder.Allocate(ref root.RootMotion, shared.Root.Length);
+                for (var i = 0; i < shared.Root.Length; i++)
+                    rootMotion[i] = shared.Root[i];
+            }
             var segments = builder.Allocate(ref root.Segments, shared.Segments.Length);
             var blockArray = builder.Allocate(ref root.Blocks, blocks);
             var byteArray = builder.Allocate(ref root.Bytes, bytes);

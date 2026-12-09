@@ -1,6 +1,7 @@
 using System;
 using Unity.Entities;
 using SA.Animation;
+using SA.Motion.Numerics;
 using SA.Shape;
 
 namespace SA.Shape.Unity
@@ -41,6 +42,14 @@ namespace SA.Shape.Unity
     public struct ShapeState : IComponentData
     {
         public ulong Revision;
+    }
+
+    public struct ShapeRootMotion : IComponentData
+    {
+        public RigidPose Delta;
+        public float StrideScale;
+        public ulong Tick;
+        public byte ApplyToRig;
     }
 
     public static class ShapeControl
