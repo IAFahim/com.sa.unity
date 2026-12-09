@@ -102,6 +102,8 @@ namespace SA.Tests
             var leftHand = plan.boneOfCanonical[13];
             var leftShoulder = plan.boneOfCanonical[11];
             var contactSheet = clipName == "Walk_Loop" ? new List<string> { "shape,phase,bone,parent,role,x,y,z" } : null;
+            if (contactSheet != null)
+                Directory.CreateDirectory("Temp/sa");
             for (var frame = 0; frame < frames; frame++)
             {
                 scene.Step(1f / sampleRate);
@@ -141,11 +143,14 @@ namespace SA.Tests
                         manager.SetComponentData(twin, targets);
                     }
                     if (contactSheet != null && (frame == 4 || frame == frames / 3 || frame == frames * 2 / 3))
+                    {
+                        WriteMeshFrame(plan, models, deformations, shape, frame);
                         for (var bone = 0; bone < models.Length; bone++)
                         {
                             var point = models[bone].Position;
                             contactSheet.Add(FormattableString.Invariant($"{shapeNames[shape]},{frame},{bone},{plan.parents[bone]},{plan.canonicalOfBone[bone]},{point.X},{point.Y},{point.Z}"));
                         }
+                    }
                 }
             }
             for (var shape = 0; shape < shapeNames.Length; shape++)
@@ -154,11 +159,60 @@ namespace SA.Tests
                 TestContext.WriteLine(FormattableString.Invariant($"{clipName} {shapeNames[shape]} {plantedFrames[shape]} planted samples {maximumError[shape] * 1000f:F3} mm"));
             }
             if (contactSheet != null)
-            {
-                Directory.CreateDirectory("Temp/sa");
                 File.WriteAllLines("Temp/sa/body-shape-walk.csv", contactSheet);
+        }
+
+        static void WriteMeshFrame(FamilyRigPlan plan, RigidPose[] models, DynamicBuffer<ShapeSkinDeformation> deformations,
+            int shape, int frame)
+        {
+            using var output = new StreamWriter($"Temp/sa/body-shape-walk-{shape}-{frame}.obj");
+            var firstVertex = 1;
+            foreach (var renderer in plan.Character.GetComponentsInChildren<UnityEngine.SkinnedMeshRenderer>())
+            {
+                var mesh = renderer.sharedMesh;
+                if (mesh == null)
+                    continue;
+                var bones = renderer.bones;
+                var indices = Array.ConvertAll(bones, bone => Array.IndexOf(plan.bones, bone));
+                if (Array.Exists(indices, index => index < 0))
+                    continue;
+                var bindposes = Array.ConvertAll(mesh.bindposes, AffineOf);
+                var positions = new Affine[bones.Length];
+                var deforms = deformations.Reinterpret<Affine>().AsNativeArray().AsReadOnlySpan();
+                Assert.That(ShapeSkinUpload.BuildPalette(Affine.Identity, models, deforms, indices, bindposes,
+                    new Affine[models.Length], positions, new Float3x3[bones.Length]), Is.EqualTo(AnimationError.None));
+                var vertices = mesh.vertices;
+                var weights = mesh.boneWeights;
+                for (var vertex = 0; vertex < vertices.Length; vertex++)
+                {
+                    var weight = weights[vertex];
+                    var source = vertices[vertex];
+                    var point = new Float3(source.x, source.y, source.z);
+                    var result = WeightedPoint(positions, weight.boneIndex0, weight.weight0, point)
+                        + WeightedPoint(positions, weight.boneIndex1, weight.weight1, point)
+                        + WeightedPoint(positions, weight.boneIndex2, weight.weight2, point)
+                        + WeightedPoint(positions, weight.boneIndex3, weight.weight3, point);
+                    Assert.IsTrue(result.IsFinite);
+                    output.WriteLine(FormattableString.Invariant($"v {result.X} {result.Y} {result.Z}"));
+                }
+                var triangles = mesh.triangles;
+                for (var i = 0; i < triangles.Length; i += 3)
+                    output.WriteLine(FormattableString.Invariant($"f {firstVertex + triangles[i]} {firstVertex + triangles[i + 1]} {firstVertex + triangles[i + 2]}"));
+                firstVertex += vertices.Length;
             }
         }
+
+        static Float3 WeightedPoint(Affine[] palette, int bone, float weight, Float3 point)
+        {
+            if (weight == 0f)
+                return Float3.Zero;
+            var matrix = palette[bone];
+            return (matrix.C0 * point.X + matrix.C1 * point.Y + matrix.C2 * point.Z + matrix.C3) * weight;
+        }
+
+        static Affine AffineOf(UnityEngine.Matrix4x4 matrix) => new Affine(
+            new Float3(matrix.m00, matrix.m10, matrix.m20), new Float3(matrix.m01, matrix.m11, matrix.m21),
+            new Float3(matrix.m02, matrix.m12, matrix.m22), new Float3(matrix.m03, matrix.m13, matrix.m23));
 
         static void CheckFoot(in ShapeMarker sole, in ShapeFootAnchor anchor, RigidPose[] models,
             DynamicBuffer<ShapeSkinDeformation> deformations, float4x4 world, ref int samples, ref float worst)
