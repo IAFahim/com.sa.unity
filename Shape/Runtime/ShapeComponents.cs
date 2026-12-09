@@ -1,7 +1,6 @@
 using System;
 using Unity.Entities;
 using SA.Animation;
-using SA.Motion.Numerics;
 using SA.Shape;
 
 namespace SA.Shape.Unity
