@@ -345,7 +345,11 @@ namespace SA.Editor
         }
 
         public static bool EncodeCanonicalSamples(Pose[] samples, int frames, double duration, bool loop, RootPolicy rootPolicy, RigidPose[] roots,
-            PoseMarker[] markers, bool packed, out byte[] bytes, out string error)
+            PoseMarker[] markers, bool packed, out byte[] bytes, out string error) =>
+            EncodeCanonicalSamples(samples, frames, duration, loop, rootPolicy, roots, markers, Array.Empty<float>(), packed, out bytes, out error);
+
+        public static bool EncodeCanonicalSamples(Pose[] samples, int frames, double duration, bool loop, RootPolicy rootPolicy, RigidPose[] roots,
+            PoseMarker[] markers, float[] contacts, bool packed, out byte[] bytes, out string error)
         {
             bytes = Array.Empty<byte>();
             error = string.Empty;
@@ -368,7 +372,7 @@ namespace SA.Editor
             }
             var family = new AssetId(fa, fb, fc, fd);
             var encode = SharedClipEncoder.Encode(family, parents, reference, samples, frames, duration, loop,
-                rootPolicy, roots, Array.Empty<Pose>(), Array.Empty<float>(), markers,
+                rootPolicy, roots, Array.Empty<Pose>(), contacts, markers,
                 packed, CompressionLimits.Default, out bytes, out _);
             if (encode != AnimationError.None)
             {
@@ -740,7 +744,7 @@ namespace SA.Editor
                 var contributions = AddBuffer<SharedContribution>(entity);
                 for (var i = 0; i < clips.Count; i++)
                 {
-                    if (!BakeClip(sampler, clips[i], plan, authoring.ExtractRootMotion, out var clipBlob))
+                    if (!BakeClip(sampler, clips[i], plan, authoring.ExtractRootMotion, authoring.BakeFootContacts, out var clipBlob))
                         return;
                     clipAssets.Add(new SharedClipAsset { Value = clipBlob });
                     contributions.Add(new SharedContribution
@@ -962,7 +966,7 @@ namespace SA.Editor
             return -1;
         }
 
-        bool BakeClip(FamilyRigPlan sampler, AnimationClip clip, FamilyPlan plan, bool extractRootMotion,
+        bool BakeClip(FamilyRigPlan sampler, AnimationClip clip, FamilyPlan plan, bool extractRootMotion, bool bakeFootContacts,
             out BlobAssetReference<SharedClipData> clipBlob)
         {
             clipBlob = default;
@@ -983,10 +987,12 @@ namespace SA.Editor
                 samples[f * SharedFamilyBake.CanonicalBones + 1] = new Pose { Position = placed.Position, Rotation = Quaternion.Normalize(placed.Rotation), Scale = Float3.One };
             }
             var duration = FamilyClips.EncodedDuration(clip, FamilyClips.DefaultSampleRate);
-            var encoded = extractRootMotion
-                ? SharedFamilyBake.EncodeCanonicalSamples(samples, frames, duration, clip.isLooping, RootPolicy.Planar,
-                    root, Array.Empty<PoseMarker>(), true, out var bytes, out error)
-                : SharedFamilyBake.EncodeCanonicalSamples(samples, frames, duration, clip.isLooping, out bytes, out error);
+            var contacts = bakeFootContacts ? FamilyClips.FootContacts(samples, frames, duration, clip.isLooping) : Array.Empty<float>();
+            if (!extractRootMotion)
+                Array.Fill(root, RigidPose.Identity);
+            var encoded = SharedFamilyBake.EncodeCanonicalSamples(samples, frames, duration, clip.isLooping,
+                extractRootMotion ? RootPolicy.Planar : RootPolicy.None, root, Array.Empty<PoseMarker>(), contacts,
+                true, out var bytes, out error);
             if (!encoded)
             {
                 Debug.LogError("SA: clip '" + clip.name + "' at '" + AssetDatabase.GetAssetPath(clip) + "': family encode failed (" + error + "). Fix: check the clip for scaled or invalid bones, then rebake.", clip);

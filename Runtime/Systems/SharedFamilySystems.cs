@@ -565,6 +565,16 @@ namespace SA
                 for (var i = 0; i < shared.Root.Length; i++)
                     rootMotion[i] = shared.Root[i];
             }
+            if (shared.ContactWeights.Length > 0)
+            {
+                var contacts = builder.Allocate(ref root.ContactWeights, shared.SampleCount);
+                for (var i = 0; i < shared.SampleCount; i++)
+                {
+                    var first = i * 4;
+                    contacts[i] = new float4(shared.ContactWeights[first], shared.ContactWeights[first + 1],
+                        shared.ContactWeights[first + 2], shared.ContactWeights[first + 3]);
+                }
+            }
             var segments = builder.Allocate(ref root.Segments, shared.Segments.Length);
             var blockArray = builder.Allocate(ref root.Blocks, blocks);
             var byteArray = builder.Allocate(ref root.Bytes, bytes);

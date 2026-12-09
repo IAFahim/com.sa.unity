@@ -105,6 +105,8 @@ namespace SA.Shape.Unity.Editor
                     Delta = RigidPose.Identity,
                     ApplyToRig = (byte)(authoring.ApplyRootMotion ? 1 : 0)
                 });
+            AddComponent(entity, new ShapeReachTargets { PlantFeet = (byte)(family.BakeFootContacts ? 1 : 0) });
+            AddComponent(entity, new ShapeReachStatus());
             AddComponent(entity, new ShapeContactState());
             var states = AddBuffer<ShapeChannelState>(entity);
             foreach (var channel in asset.Channels)

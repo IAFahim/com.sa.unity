@@ -1,6 +1,7 @@
 using Unity.Entities;
 using SA.Animation;
 using SA.Motion.Numerics;
+using Unity.Mathematics;
 
 namespace SA
 {
@@ -85,6 +86,7 @@ namespace SA
         public int SampleCount;
         public BlobArray<TrackDescription> Tracks;
         public BlobArray<RigidPose> RootMotion;
+        public BlobArray<float4> ContactWeights;
         public BlobArray<SegmentRange> Segments;
         public BlobArray<TrackBlock> Blocks;
         public BlobArray<byte> Bytes;

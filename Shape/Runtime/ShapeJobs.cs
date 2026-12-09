@@ -62,6 +62,10 @@ namespace SA.Shape.Unity
         [NativeDisableParallelForRestriction] public ComponentLookup<ShapePhysical> Physicals;
         [NativeDisableParallelForRestriction] public ComponentLookup<ShapeContactState> Contacts;
         [NativeDisableParallelForRestriction] public ComponentLookup<ShapeRootMotion> RootMotions;
+        [ReadOnly] public ComponentLookup<ShapeReachTargets> ReachTargets;
+        [NativeDisableParallelForRestriction] public ComponentLookup<ShapeReachStatus> ReachStatuses;
+        [ReadOnly] public ComponentLookup<Parent> Parents;
+        [ReadOnly] public ComponentLookup<LocalToWorld> ParentWorlds;
         [NativeDisableParallelForRestriction] public BufferLookup<ShapeSkinDeformation> Deformations;
         [NativeDisableParallelForRestriction] public BufferLookup<ShapeMorphWeight> MorphWeights;
         public NativeQueue<SharedFault>.ParallelWriter Faults;
@@ -398,10 +402,37 @@ namespace SA.Shape.Unity
             var displayed = displayedPoses.Reinterpret<Pose>().AsNativeArray();
             var workspacePose = new ShapePoseWorkspace(destinationScratch, neutralPoses.Reinterpret<Pose>().AsNativeArray().AsSpan(),
                 neutralScratch, displayed.AsSpan(), displayScratch, poseModels);
-            var smooth = ShapeTimelinePose.Evaluate(frame, ordered, layers, true, destination,
+            var committedBones = boneFrames.Reinterpret<BoneFrameState>().AsNativeArray().AsSpan();
+            var committedLayers = previousLayers.Reinterpret<LayerInput>().AsNativeArray().AsSpan();
+            var smooth = ShapeTimelinePose.Prepare(frame, ordered, layers, true, destination,
                 zeroVelocity, geometry, binding, rows, poseOffsets, poseScales,
-                ref state.Frame, boneFrames.Reinterpret<BoneFrameState>().AsNativeArray().AsSpan(), boneScratch,
-                previous, previousLayers.Reinterpret<LayerInput>().AsNativeArray().AsSpan(), workspacePose, out var action);
+                state.Frame, committedBones, boneScratch, previous, committedLayers, workspacePose, out var prepared, out var action);
+            var publishReach = false;
+            var reach = default(ShapeReachStatus);
+            if (smooth == AnimationError.None && action != FrameAction.Reused)
+            {
+                publishReach = ReachTargets.HasComponent(entity) && ReachStatuses.HasComponent(entity) && Transforms.HasComponent(entity);
+                if (publishReach)
+                {
+                    reach = frame.Mode == FrameMode.Seek || membershipChanged ? default : ReachStatuses[entity];
+                    if (livePhysical)
+                        reach = default;
+                    else
+                    {
+                        var targets = ReachTargets[entity];
+                        var actor = moveRig ? rigTransform : Transforms[entity];
+                        var world = actor.ToMatrix();
+                        if (Parents.HasComponent(entity) && ParentWorlds.HasComponent(Parents[entity].Value))
+                            world = math.mul(ParentWorlds[Parents[entity].Value].Value, world);
+                        var skin = publishGeometry ? deformations : Deformations.HasBuffer(entity)
+                            ? Deformations[entity].Reinterpret<Affine>().AsNativeArray().AsSpan() : default;
+                        SolveContacts(targets, ref reach, ref definitionData, rows, contributions, layouts,
+                            sources.Slice(0, active), samples.Slice(0, active), world, skin, displayScratch, poseModels);
+                    }
+                }
+                smooth = ShapeTimelinePose.Commit(prepared, ordered, layers, boneScratch, workspacePose,
+                    ref state.Frame, committedBones, previous, committedLayers);
+            }
             state.Active = active;
             state.Action = action;
             state.Smooth = smooth;
@@ -495,18 +526,164 @@ namespace SA.Shape.Unity
                 RootMotions[entity] = rootMotion;
             if (moveRig)
                 Transforms[entity] = rigTransform;
+            if (publishReach)
+                ReachStatuses[entity] = reach;
+        }
+
+        const int LeftUpperLeg = 48;
+        const int RightUpperLeg = 52;
+        const int LeftUpperArm = 11;
+        const int RightUpperArm = 30;
+
+        static void SolveContacts(in ShapeReachTargets targets, ref ShapeReachStatus reach, ref ShapeDefinitionData definition,
+            ReadOnlySpan<RetargetRow> rows, in DynamicBuffer<SharedContribution> contributions,
+            in DynamicBuffer<SharedClipLayoutRef> layouts, ReadOnlySpan<int> sources, ReadOnlySpan<double> samples,
+            float4x4 world, ReadOnlySpan<Affine> skin, Span<Pose> pose, Span<RigidPose> models)
+        {
+            if (targets.PlantFeet == 0 && targets.LeftHand.Enabled == 0 && targets.RightHand.Enabled == 0)
+            {
+                reach = default;
+                return;
+            }
+            var determinant = math.determinant(world);
+            if (!math.isfinite(determinant) || determinant <= 1e-12f)
+            {
+                reach = default;
+                return;
+            }
+            var inverseWorld = math.inverse(world);
+            Span<Pose> solved = stackalloc Pose[pose.Length];
+            Span<RigidPose> solvedModels = stackalloc RigidPose[pose.Length];
+            if (targets.PlantFeet != 0)
+            {
+                var left = MapLimb(rows, LeftUpperLeg);
+                var right = MapLimb(rows, RightUpperLeg);
+                var weights = ContactWeights(contributions, layouts, sources, samples);
+                var worldRotation = new quaternion(math.orthonormalize(new float3x3(world)));
+                var leftSole = MarkerForFoot(rows, left.End, definition.SupportA, definition.SupportB);
+                var rightSole = MarkerForFoot(rows, right.End, definition.SupportA, definition.SupportB);
+                SolveFoot(ref reach.LeftFoot, weights.x, left, leftSole, world, inverseWorld, worldRotation,
+                    skin, rows, pose, models, solved, solvedModels);
+                SolveFoot(ref reach.RightFoot, weights.y, right, rightSole, world, inverseWorld, worldRotation,
+                    skin, rows, pose, models, solved, solvedModels);
+            }
+            else
+            {
+                reach.LeftFoot = default;
+                reach.RightFoot = default;
+            }
+            reach.LeftHandResidual = SolveHand(targets.LeftHand, LeftUpperArm, world, inverseWorld, rows, pose, models, solved, solvedModels);
+            reach.RightHandResidual = SolveHand(targets.RightHand, RightUpperArm, world, inverseWorld, rows, pose, models, solved, solvedModels);
+        }
+
+        static ShapeMarker MarkerForFoot(ReadOnlySpan<RetargetRow> rows, int foot, in ShapeMarker first, in ShapeMarker second)
+        {
+            if (IsOnFoot(rows, first.Bone, foot))
+                return first;
+            return IsOnFoot(rows, second.Bone, foot) ? second : new ShapeMarker(-1, Float3.Zero);
+        }
+
+        static bool IsOnFoot(ReadOnlySpan<RetargetRow> rows, int marker, int foot)
+        {
+            if (foot <= 0 || (uint)marker >= (uint)rows.Length)
+                return false;
+            while (marker > foot)
+                marker = rows[marker].Parent;
+            return marker == foot;
+        }
+
+        static void SolveFoot(ref ShapeFootAnchor anchor, float weight, in ShapeLimb limb, in ShapeMarker sole,
+            float4x4 world, float4x4 inverseWorld, quaternion worldRotation, ReadOnlySpan<Affine> skin,
+            ReadOnlySpan<RetargetRow> rows, Span<Pose> pose, Span<RigidPose> models, Span<Pose> solved, Span<RigidPose> solvedModels)
+        {
+            if (weight < 0.5f || limb.End == 0 || (uint)sole.Bone >= (uint)skin.Length)
+            {
+                anchor = default;
+                return;
+            }
+            if (anchor.Released != 0)
+                return;
+            var foot = models[limb.End];
+            if (!ShapeContactUpload.MarkerPoint(models[sole.Bone], skin[sole.Bone], sole.Offset, out var point))
+            {
+                anchor = default;
+                return;
+            }
+            if (anchor.Planted == 0)
+            {
+                anchor.WorldPosition = math.transform(world, Conversions.ToUnity(point));
+                anchor.WorldRotation = math.mul(worldRotation, Conversions.ToUnity(foot.Rotation));
+                anchor.Planted = 1;
+                return;
+            }
+            var localRotation = Conversions.ToMotion(math.mul(math.inverse(worldRotation), anchor.WorldRotation));
+            var localPoint = Conversions.ToMotion(math.transform(inverseWorld, anchor.WorldPosition));
+            var soleInAnkle = Quaternion.Rotate(Quaternion.InverseUnit(foot.Rotation), point - foot.Position);
+            var ankle = localPoint - Quaternion.Rotate(localRotation, soleInAnkle);
+            var target = new ShapeContactTarget(ankle, models[limb.Middle].Position, localRotation);
+            var error = ShapeContactUpload.Reach(rows, pose, limb, target, solvedModels, solved, out _);
+            if (error != AnimationError.None || !ShapeContactUpload.MarkerPoint(solvedModels[sole.Bone], skin[sole.Bone], sole.Offset, out var reached))
+            {
+                anchor = default;
+                return;
+            }
+            anchor.Residual = math.distance(math.transform(world, Conversions.ToUnity(reached)), anchor.WorldPosition);
+            if (anchor.Residual >= 0.01f)
+            {
+                anchor.Planted = 0;
+                anchor.Released = 1;
+                return;
+            }
+            solved.CopyTo(pose);
+            solvedModels.CopyTo(models);
+        }
+
+        static float SolveHand(in ShapeReachTarget target, int canonicalUpper, float4x4 world, float4x4 inverseWorld,
+            ReadOnlySpan<RetargetRow> rows, Span<Pose> pose, Span<RigidPose> models, Span<Pose> solved, Span<RigidPose> solvedModels)
+        {
+            if (target.Enabled == 0)
+                return 0f;
+            var limb = MapLimb(rows, canonicalUpper);
+            if (limb.End == 0)
+                return -1f;
+            var position = Conversions.ToMotion(math.transform(inverseWorld, target.WorldPosition));
+            var goal = new ShapeContactTarget(position, models[limb.Middle].Position, default, false);
+            if (ShapeContactUpload.Reach(rows, pose, limb, goal, solvedModels, solved, out var result) != AnimationError.None)
+                return -1f;
+            solved.CopyTo(pose);
+            solvedModels.CopyTo(models);
+            return math.distance(math.transform(world, Conversions.ToUnity(result.Reached)), target.WorldPosition);
+        }
+
+        static float4 ContactWeights(in DynamicBuffer<SharedContribution> contributions, in DynamicBuffer<SharedClipLayoutRef> layouts,
+            ReadOnlySpan<int> sources, ReadOnlySpan<double> samples)
+        {
+            var total = 0d;
+            var weights = double4.zero;
+            for (var i = 0; i < sources.Length; i++)
+            {
+                var contribution = contributions[sources[i]];
+                if (contribution.Layer != 0)
+                    continue;
+                var clip = layouts[contribution.Clip];
+                ref var layout = ref clip.Value.Value;
+                var contacts = View(ref layout.ContactWeights);
+                if (!contacts.IsEmpty && SampleLocator.Locate(layout.Duration, layout.SampleCount, samples[i], clip.Loop != 0,
+                    out var frame) == AnimationError.None)
+                    weights += (double4)math.lerp(contacts[frame.First], contacts[frame.Second], frame.Alpha) * contribution.Weight;
+                total += contribution.Weight;
+            }
+            return total > 0d ? (float4)(weights / total) : float4.zero;
         }
 
         static float StrideScale(ReadOnlySpan<RetargetRow> rows, ReadOnlySpan<RigidPose> model,
             ReadOnlySpan<Pose> canonical, float fallback)
         {
-            const int leftUpperLeg = 48;
-            const int rightUpperLeg = 52;
-            var left = MapLimb(rows, leftUpperLeg);
-            var right = MapLimb(rows, rightUpperLeg);
+            var left = MapLimb(rows, LeftUpperLeg);
+            var right = MapLimb(rows, RightUpperLeg);
             var length = LimbLength(model, left) + LimbLength(model, right);
-            var referenceLength = CanonicalLegLength(canonical, leftUpperLeg, left)
-                + CanonicalLegLength(canonical, rightUpperLeg, right);
+            var referenceLength = CanonicalLegLength(canonical, LeftUpperLeg, left)
+                + CanonicalLegLength(canonical, RightUpperLeg, right);
             return length > 1e-5f && referenceLength > 1e-5f ? length / referenceLength : fallback;
         }
 
