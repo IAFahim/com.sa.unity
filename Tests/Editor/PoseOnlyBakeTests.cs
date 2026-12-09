@@ -321,10 +321,11 @@ namespace SA.Tests
         {
             var folderName = "SA.ClipBudget." + Guid.NewGuid().ToString("N");
             var folder = "Assets/" + folderName;
-            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            Scene scene = default;
             World world = null;
             try
             {
+                scene = NewScene();
                 Assert.IsNotEmpty(AssetDatabase.CreateFolder("Assets", folderName));
                 var root = new GameObject("Budget rig");
                 SceneManager.MoveGameObjectToScene(root, scene);
@@ -344,7 +345,8 @@ namespace SA.Tests
                 LogAssert.Expect(LogType.Error, "SA: Budget rig: clip 'Long clip' (85 s) exceeds the sampling memory limit at 120 Hz: 69 bones, 10201 frames, 703869 samples, estimated 270285696 bytes requested, 268435456 bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
                 var path = folder + "/Budget.unity";
                 Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
-                EditorSceneManager.CloseScene(scene, true);
+                Close(scene);
+                scene = default;
                 AssetDatabase.Refresh();
 
                 world = Load(path, out var sceneEntity);
@@ -362,7 +364,7 @@ namespace SA.Tests
             {
                 world?.Dispose();
                 if (scene.IsValid() && scene.isLoaded)
-                    EditorSceneManager.CloseScene(scene, true);
+                    Close(scene);
                 if (AssetDatabase.IsValidFolder(folder))
                     AssetDatabase.DeleteAsset(folder);
             }
