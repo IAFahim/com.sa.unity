@@ -29,7 +29,7 @@ namespace SA.Editor
 
     internal class RigBaker : Baker<RigAuthoring>
     {
-        internal static void ReportBakeError(RigAuthoring authoring, string error) =>
+        static void ReportBakeError(RigAuthoring authoring, string error) =>
             Debug.LogError($"SA: {authoring.name}: {error}", authoring);
 
         public override void Bake(RigAuthoring authoring)

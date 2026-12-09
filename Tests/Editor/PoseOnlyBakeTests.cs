@@ -315,6 +315,59 @@ namespace SA.Tests
             }
         }
 
+        [UnityTest]
+        [Timeout(120000)]
+        public IEnumerator RealBakerReportsTheOverBudgetClip()
+        {
+            var folderName = "SA.ClipBudget." + Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + folderName;
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            World world = null;
+            try
+            {
+                Assert.IsNotEmpty(AssetDatabase.CreateFolder("Assets", folderName));
+                var root = new GameObject("Budget rig");
+                SceneManager.MoveGameObjectToScene(root, scene);
+                for (var i = 0; i < 69; i++)
+                {
+                    var bone = new GameObject("Bone" + i);
+                    bone.transform.SetParent(root.transform, false);
+                }
+                var clip = new AnimationClip { name = "Long clip", frameRate = 30f };
+                clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", AnimationCurve.Linear(0f, 0f, 85f, 1f));
+                AssetDatabase.CreateAsset(clip, folder + "/Long.anim");
+                var rig = root.AddComponent<RigAuthoring>();
+                rig.Engine = Engine.Cpu;
+                rig.DiscoverClips = false;
+                rig.SampleRate = 120f;
+                rig.Clips.Add(clip);
+                LogAssert.Expect(LogType.Error, "SA: Budget rig: clip 'Long clip' (85 s) exceeds the sampling memory limit at 120 Hz: 69 bones, 10201 frames, 703869 samples, estimated 270285696 bytes requested, 268435456 bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
+                var path = folder + "/Budget.unity";
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                EditorSceneManager.CloseScene(scene, true);
+                AssetDatabase.Refresh();
+
+                world = Load(path, out var sceneEntity);
+                var waited = Stopwatch.StartNew();
+                while (!SceneSystem.IsSceneLoaded(world.Unmanaged, sceneEntity))
+                {
+                    Assert.Less(waited.Elapsed.TotalSeconds, 100.0, "The generated subscene did not finish baking.");
+                    world.Update();
+                    yield return null;
+                }
+                world.Update();
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                world?.Dispose();
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.CloseScene(scene, true);
+                if (AssetDatabase.IsValidFolder(folder))
+                    AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         static void CheckVisuals(World world)
         {
             var manager = world.EntityManager;

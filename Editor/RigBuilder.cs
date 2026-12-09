@@ -59,9 +59,9 @@ namespace SA.Editor
             public long Samples => (long)Frames * Bones;
             public bool Fits => Frames > 0 && Samples <= MaxBytes / BytesPerSample;
 
-            public string Rejection(AnimationClip clip) => FormattableString.Invariant(Frames == 0
-                ? $"clip '{clip.name}' ({clip.length:R} s) cannot represent the frame count at {Rate:R} Hz for {Bones} bones. Lower Sample Rate on Rig Authoring or split the clip."
-                : $"clip '{clip.name}' ({clip.length:R} s) exceeds the sampling memory limit at {Rate:R} Hz: {Bones} bones, {Frames} frames, {Samples} samples, estimated {(decimal)Samples * BytesPerSample} bytes requested, {MaxBytes} bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
+            public string Rejection(AnimationClip clip) => Frames == 0
+                ? FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) cannot represent the frame count at {Rate:R} Hz for {Bones} bones (maximum {int.MaxValue} frames). Lower Sample Rate on Rig Authoring or split the clip.")
+                : FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) exceeds the sampling memory limit at {Rate:R} Hz: {Bones} bones, {Frames} frames, {Samples} samples, estimated {(decimal)Samples * BytesPerSample} bytes requested, {MaxBytes} bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
         }
 
         internal static bool FitsClipBudget(AnimationClip clip, float sampleRate, int boneCount) =>
