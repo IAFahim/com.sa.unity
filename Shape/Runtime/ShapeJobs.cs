@@ -241,18 +241,16 @@ namespace SA.Shape.Unity
                 steppedValues[i] = nextParameters[i].Value;
             var shapeChanged = ShapeRevision.HasEffectiveChange(committedValues, steppedValues);
             var candidate = shapeState.Revision + (shapeChanged ? 1UL : 0UL);
-            if (shapeChanged && Physicals.HasComponent(entity))
+            var livePhysical = Physicals.HasComponent(entity) && Physicals[entity].LivePhysical != 0;
+            if (shapeChanged && livePhysical)
             {
                 var physical = Physicals[entity];
-                if (physical.LivePhysical != 0)
-                {
-                    ShapePhysicalSync.RevertRequests(channels);
-                    physical.PendingRebuild = 0;
-                    physical.Diagnostic = ShapePhysicalSync.LivePhysicalRefusal;
-                    Physicals[entity] = physical;
-                    Fault(entity, PhysicalFault, 0, 0);
-                    return;
-                }
+                ShapePhysicalSync.RevertRequests(channels);
+                physical.PendingRebuild = 0;
+                physical.Diagnostic = ShapePhysicalSync.LivePhysicalRefusal;
+                Physicals[entity] = physical;
+                Fault(entity, PhysicalFault, 0, 0);
+                return;
             }
             if (bones.Length < boneCount)
             {
@@ -367,7 +365,7 @@ namespace SA.Shape.Unity
                     rootMotion.StrideScale = StrideScale(rows, rigModels, reference, geometry.Retarget.HeightRatio);
                 rootMotion.Tick = clock.Tick;
                 rootMotion.Delta = RigidPose.Identity;
-                if (advance > 0f)
+                if (advance > 0f && !livePhysical)
                 {
                     var error = BlendRootMotion(contributions, layouts, sources.Slice(0, active), advance,
                         rootMotion.StrideScale, out rootMotion.Delta);
