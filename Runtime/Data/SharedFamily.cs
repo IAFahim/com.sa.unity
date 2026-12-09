@@ -84,6 +84,7 @@ namespace SA
         public double Duration;
         public int SampleCount;
         public BlobArray<TrackDescription> Tracks;
+        public BlobArray<RigidPose> RootMotion;
         public BlobArray<SegmentRange> Segments;
         public BlobArray<TrackBlock> Blocks;
         public BlobArray<byte> Bytes;

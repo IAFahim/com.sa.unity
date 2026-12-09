@@ -19,6 +19,8 @@ namespace SA.Shape.Unity
     {
         public SharedFamilyAuthoring Family;
         public ShapeDefinitionAsset Definition;
+        [Tooltip("Move the rig from the extracted clip root track. Turn this off when a character motor consumes the root delta.")]
+        public bool ApplyRootMotion = true;
         public bool LivePhysical;
         public ShapeMassPolicy MassPolicy;
         public List<string> Wardrobe = new List<string>();

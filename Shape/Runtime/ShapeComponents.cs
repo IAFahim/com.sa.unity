@@ -43,6 +43,14 @@ namespace SA.Shape.Unity
         public ulong Revision;
     }
 
+    public struct ShapeRootMotion : IComponentData
+    {
+        public RigidPose Delta;
+        public float StrideScale;
+        public ulong Tick;
+        public byte ApplyToRig;
+    }
+
     public static class ShapeControl
     {
         public static int FindChannel(DynamicBuffer<ShapeChannelState> channels, uint id)

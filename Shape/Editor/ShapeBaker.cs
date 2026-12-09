@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Entities;
 using UnityEngine;
+using SA.Animation;
 using SA.Shape.Unity;
 using SA.Editor;
 using SA.Motion.Numerics;
@@ -98,6 +99,12 @@ namespace SA.Shape.Unity.Editor
             AddComponent(entity, new ShapeDriven());
             AddComponent(entity, new ShapeDefinitionRef { Value = blob });
             AddComponent(entity, new ShapeState { Revision = 0 });
+            if (family.ExtractRootMotion)
+                AddComponent(entity, new ShapeRootMotion
+                {
+                    Delta = RigidPose.Identity,
+                    ApplyToRig = (byte)(authoring.ApplyRootMotion ? 1 : 0)
+                });
             AddComponent(entity, new ShapeContactState());
             var states = AddBuffer<ShapeChannelState>(entity);
             foreach (var channel in asset.Channels)
