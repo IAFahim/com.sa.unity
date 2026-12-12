@@ -19,6 +19,7 @@ namespace SA
         public int MirrorSource;
         public float4 MirrorBefore;
         public float4 MirrorAfter;
+        public uint Depth;
     }
 
     internal struct GpuInstance
@@ -88,14 +89,15 @@ namespace SA
         static GraphicsBuffer Create(int count) =>
             new GraphicsBuffer(GraphicsBuffer.Target.Structured, math.max(1, count), UnsafeUtility.SizeOf<T>());
 
-        public void Reserve(int count)
+        public bool Reserve(int count)
         {
             if (count <= Buffer.count)
-                return;
+                return false;
             var capacity = math.max(count, Buffer.count * 3 / 2);
             Buffer.Dispose();
             Buffer = Create(capacity);
             uploaded = 0;
+            return true;
         }
 
         static readonly int SourceId = Shader.PropertyToID("_Source");
@@ -279,6 +281,12 @@ namespace SA
         public readonly GpuArray<GpuSkinBone> SkinBoneBuffer = new GpuArray<GpuSkinBone>();
         public readonly GpuArray<uint4> InfluenceBuffer = new GpuArray<uint4>();
 
+        public GpuRegistry()
+        {
+            if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null)
+                InfluenceBuffer.Buffer.SetData(new[] { uint4.zero });
+        }
+
         public void Add(BlobAssetReference<RigBlob> reference)
         {
             ref var rig = ref reference.Value;
@@ -290,10 +298,19 @@ namespace SA
             {
                 var rest = rig.Bones[b].Rest;
                 var mirror = b < rig.Mirror.Length ? rig.Mirror[b] : new BoneMirror { Source = -1, Before = quaternion.identity, After = quaternion.identity };
+                uint depth = 0;
+                var parent = rig.Bones[b].Parent;
+                var steps = 0;
+                while (parent >= 0 && parent < boneCount && steps < boneCount)
+                {
+                    depth++;
+                    parent = rig.Bones[parent].Parent;
+                    steps++;
+                }
                 Bones.Add(new GpuBone
                 {
                     Parent = rig.Bones[b].Parent, RestPosition = rest.Position, RestRotation = rest.Rotation.value, RestScale = rest.Scale,
-                    MirrorSource = mirror.Source, MirrorBefore = mirror.Before.value, MirrorAfter = mirror.After.value
+                    MirrorSource = mirror.Source, MirrorBefore = mirror.Before.value, MirrorAfter = mirror.After.value, Depth = depth
                 });
             }
         }
@@ -408,6 +425,7 @@ namespace SA
         static readonly int SkinMatricesId = Shader.PropertyToID("_SkinMatrices");
         static readonly int InstanceCountId = Shader.PropertyToID("_InstanceCount");
         static readonly int SkinJobCountId = Shader.PropertyToID("_SkinJobCount");
+        static readonly int DispatchWidthId = Shader.PropertyToID("_DispatchWidth");
         static readonly int GlobalSkinMatricesId = Shader.PropertyToID("_SaSkinMatrices");
         static readonly int GlobalInfluencesId = Shader.PropertyToID("_SaInfluences");
 
@@ -430,6 +448,7 @@ namespace SA
         readonly CommandBuffer commands = new CommandBuffer { name = "SA" };
         readonly ComputeShader shader = Resources.Load<ComputeShader>("SA/Animation");
         readonly int evaluateKernel;
+        readonly int evaluateLargeKernel;
         readonly int skinKernel;
 
         public GpuPipeline() : this(false) { }
@@ -444,6 +463,7 @@ namespace SA
             }
             SkinMatrices = sharedSkin != null ? sharedSkin.Matrices : new GpuArray<float4x4>();
             evaluateKernel = shader.FindKernel("EvaluatePose");
+            evaluateLargeKernel = shader.FindKernel("EvaluatePoseLarge");
             skinKernel = shader.FindKernel("Skin");
         }
 
@@ -457,14 +477,14 @@ namespace SA
                 uploadedInfluences = 0;
         }
 
-        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets)
+        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets, bool uploadSkinJobs = true, bool allSmallRigs = false)
         {
             commands.Clear();
             Registry.Sync(commands);
             Instances.Reserve(instances.Length);
             Motions.Reserve(motions.Length);
             Poses.Reserve(gpuPoseCount + cpuPoses.Length);
-            SkinJobs.Reserve(skinJobs.Length);
+            var skinJobsReallocated = SkinJobs.Reserve(skinJobs.Length);
             Offsets.Reserve(offsets.Length);
             if (sharedSkin == null)
                 SkinMatrices.Reserve(skinMatrixCount);
@@ -477,21 +497,26 @@ namespace SA
             Instances.Write(commands, instances, 0, instances.Length);
             Motions.Write(commands, motions, 0, motions.Length);
             Poses.Write(commands, cpuPoses, gpuPoseCount, cpuPoses.Length);
-            SkinJobs.Write(commands, skinJobs, 0, skinJobs.Length);
+            if (uploadSkinJobs || skinJobsReallocated)
+                SkinJobs.Write(commands, skinJobs, 0, skinJobs.Length);
             Offsets.Write(commands, offsets, 0, offsets.Length);
             commands.BeginSample("SA.GPU");
             if (instances.Length > 0)
             {
-                Bind(evaluateKernel, BonesId, Registry.BoneBuffer.Buffer);
-                Bind(evaluateKernel, SamplesId, Registry.SampleBuffer.Buffer);
-                Bind(evaluateKernel, TangentsId, Registry.TangentBuffer.Buffer);
-                Bind(evaluateKernel, MasksId, Registry.MaskBuffer.Buffer);
-                Bind(evaluateKernel, InstancesId, Instances.Buffer);
-                Bind(evaluateKernel, MotionsId, Motions.Buffer);
-                Bind(evaluateKernel, OffsetsId, Offsets.Buffer);
-                Bind(evaluateKernel, PosesId, Poses.Buffer);
+                var eval = allSmallRigs ? evaluateKernel : evaluateLargeKernel;
+                Bind(eval, BonesId, Registry.BoneBuffer.Buffer);
+                Bind(eval, SamplesId, Registry.SampleBuffer.Buffer);
+                Bind(eval, TangentsId, Registry.TangentBuffer.Buffer);
+                Bind(eval, MasksId, Registry.MaskBuffer.Buffer);
+                Bind(eval, InstancesId, Instances.Buffer);
+                Bind(eval, MotionsId, Motions.Buffer);
+                Bind(eval, OffsetsId, Offsets.Buffer);
+                Bind(eval, PosesId, Poses.Buffer);
+                var evalWidth = math.min(instances.Length, 65535);
+                var evalHeight = (instances.Length + evalWidth - 1) / evalWidth;
                 commands.SetComputeIntParam(shader, InstanceCountId, instances.Length);
-                commands.DispatchCompute(shader, evaluateKernel, (instances.Length + 63) / 64, 1, 1);
+                commands.SetComputeIntParam(shader, DispatchWidthId, evalWidth);
+                commands.DispatchCompute(shader, eval, evalWidth, evalHeight, 1);
             }
             if (skinJobs.Length > 0)
             {
@@ -500,8 +525,11 @@ namespace SA
                 Bind(skinKernel, SkinJobsId, SkinJobs.Buffer);
                 Bind(skinKernel, PosesId, Poses.Buffer);
                 Bind(skinKernel, SkinMatricesId, SkinMatrices.Buffer);
+                var skinWidth = math.min(skinJobs.Length, 65535);
+                var skinHeight = (skinJobs.Length + skinWidth - 1) / skinWidth;
                 commands.SetComputeIntParam(shader, SkinJobCountId, skinJobs.Length);
-                commands.DispatchCompute(shader, skinKernel, (skinJobs.Length + 63) / 64, 1, 1);
+                commands.SetComputeIntParam(shader, DispatchWidthId, skinWidth);
+                commands.DispatchCompute(shader, skinKernel, skinWidth, skinHeight, 1);
             }
             commands.EndSample("SA.GPU");
             if (sharedSkin == null)

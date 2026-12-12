@@ -27,8 +27,41 @@ namespace SA
         EntityQuery changedRigs;
         EntityQuery changedSkins;
         EntityQuery changedAssets;
+        EntityQuery changedCpu;
+        EntityQuery changedCulled;
+        EntityQuery changedSharedStates;
+        EntityQuery changedTimelines;
+        EntityQuery changedBoneEntities;
+        EntityQuery changedShaped;
+        EntityQuery changedBindings;
+        EntityQuery changedRecentFrames;
         GpuPipeline pipeline;
         ulong generation;
+        NativeArray<RigTally> rigCounts;
+        NativeArray<int> rigChunkMotionCaps;
+        NativeArray<int2> skinCounts;
+        NativeArray<int> totals;
+        NativeArray<byte> overflowFlags;
+        NativeArray<GpuInstance> instances;
+        NativeArray<GpuMotion> motions;
+        NativeArray<float4x4> cpuPoses;
+        NativeArray<GpuSkinJob> skinJobs;
+        NativeArray<byte> moved;
+        NativeArray<BonePose> offsets;
+        bool hasCachedSkinLayout;
+        int cachedRigsOrder;
+        int cachedSkinsOrder;
+        int cachedRigChunkCount;
+        int cachedInstances;
+        int cachedGpuPoses;
+        int cachedTotalMotionCap;
+        int cachedCpuPoses;
+        int cachedSkinJobs;
+        int cachedSkinMatrices;
+        int cachedOffsets;
+        int cachedMaxRigBones;
+        int cachedMatrixOffset;
+        int cachedInfluenceOffset;
 
         public GraphicsBuffer SkinMatrixBuffer => pipeline?.SkinMatrices.Buffer;
         internal GraphicsBuffer PoseBuffer => pipeline?.Poses.Buffer;
@@ -54,6 +87,30 @@ namespace SA
             changedAssets.SetChangedVersionFilter(new[] { ComponentType.ReadOnly<ClipAsset>(), ComponentType.ReadOnly<MaskAsset>() });
             changedSkins = GetEntityQuery(ComponentType.ReadOnly<Skin>());
             changedSkins.SetChangedVersionFilter(ComponentType.ReadOnly<Skin>());
+            changedCpu = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<CpuEngine>() },
+                Options = EntityQueryOptions.IgnoreComponentEnabledState
+            });
+            changedCpu.SetChangedVersionFilter(ComponentType.ReadOnly<CpuEngine>());
+            changedCulled = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<RigCulled>() },
+                Options = EntityQueryOptions.IgnoreComponentEnabledState
+            });
+            changedCulled.SetChangedVersionFilter(ComponentType.ReadOnly<RigCulled>());
+            changedSharedStates = GetEntityQuery(ComponentType.ReadOnly<SharedPoseState>());
+            changedSharedStates.SetChangedVersionFilter(ComponentType.ReadOnly<SharedPoseState>());
+            changedTimelines = GetEntityQuery(ComponentType.ReadOnly<SharedTimeline>());
+            changedTimelines.SetChangedVersionFilter(ComponentType.ReadOnly<SharedTimeline>());
+            changedBoneEntities = GetEntityQuery(ComponentType.ReadOnly<BoneEntity>());
+            changedBoneEntities.SetChangedVersionFilter(ComponentType.ReadOnly<BoneEntity>());
+            changedShaped = GetEntityQuery(ComponentType.ReadOnly<ShapeDriven>());
+            changedShaped.SetChangedVersionFilter(ComponentType.ReadOnly<ShapeDriven>());
+            changedBindings = GetEntityQuery(ComponentType.ReadOnly<SkinBinding>());
+            changedBindings.SetChangedVersionFilter(ComponentType.ReadOnly<SkinBinding>());
+            changedRecentFrames = GetEntityQuery(ComponentType.ReadOnly<RecentFrames>());
+            changedRecentFrames.SetChangedVersionFilter(ComponentType.ReadOnly<RecentFrames>());
             RequireForUpdate(skins);
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
             {
@@ -69,136 +126,365 @@ namespace SA
             pipeline = new GpuPipeline(true);
         }
 
-        protected override void OnDestroy() => pipeline?.Dispose();
+        protected override void OnDestroy()
+        {
+            Dependency.Complete();
+            DisposeScratch();
+            pipeline?.Dispose();
+        }
+
+        void DisposeScratch()
+        {
+            if (rigCounts.IsCreated) rigCounts.Dispose();
+            if (rigChunkMotionCaps.IsCreated) rigChunkMotionCaps.Dispose();
+            if (skinCounts.IsCreated) skinCounts.Dispose();
+            if (totals.IsCreated) totals.Dispose();
+            if (overflowFlags.IsCreated) overflowFlags.Dispose();
+            if (instances.IsCreated) instances.Dispose();
+            if (motions.IsCreated) motions.Dispose();
+            if (cpuPoses.IsCreated) cpuPoses.Dispose();
+            if (skinJobs.IsCreated) skinJobs.Dispose();
+            if (moved.IsCreated) moved.Dispose();
+            if (offsets.IsCreated) offsets.Dispose();
+        }
+
+        static NativeArray<T> EnsureCapacity<T>(ref NativeArray<T> array, int needed) where T : unmanaged
+        {
+            var count = math.max(1, needed);
+            if (!array.IsCreated || array.Length < count)
+            {
+                var next = array.IsCreated ? math.max(count, array.Length * 3 / 2) : count;
+                if (array.IsCreated)
+                    array.Dispose();
+                array = new NativeArray<T>(next, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            }
+            return array.GetSubArray(0, needed);
+        }
+
+        static unsafe void ClearBytes(NativeArray<byte> slice)
+        {
+            if (slice.Length > 0)
+                UnsafeUtility.MemClear(slice.GetUnsafePtr(), slice.Length);
+        }
 
         protected override void OnUpdate()
         {
             generation++;
+            var rigsChanged = !changedRigs.IsEmpty;
+            var skinsChanged = !changedSkins.IsEmpty;
+            bool registeredAny;
             using (RegisterMarker.Auto())
-                Register();
+                registeredAny = Register(rigsChanged, skinsChanged);
 
             var sharedStates = GetComponentLookup<SharedPoseState>(true);
-            var rigCounts = new NativeArray<RigTally>(rigs.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);
-            var skinCounts = new NativeArray<int2>(skins.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);
-            var totals = new NativeArray<int>(7, Allocator.TempJob);
-            using (LayoutMarker.Auto())
+            var rigsOrder = rigs.GetCombinedComponentOrderVersion(true);
+            var skinsOrder = skins.GetCombinedComponentOrderVersion(true);
+            var cpuChanged = !changedCpu.IsEmpty;
+            var culledChanged = !changedCulled.IsEmpty;
+            var sharedChanged = !changedSharedStates.IsEmpty;
+            var timelineChanged = !changedTimelines.IsEmpty;
+            var bonesChanged = !changedBoneEntities.IsEmpty;
+            var shapedChanged = !changedShaped.IsEmpty;
+            var bindingsChanged = !changedBindings.IsEmpty;
+            var recentFramesChanged = !changedRecentFrames.IsEmpty;
+
+            var rigChunkCount = rigs.CalculateChunkCountWithoutFiltering();
+            var skinChunkCount = skins.CalculateChunkCountWithoutFiltering();
+
+            var rigLayoutClean = hasCachedSkinLayout && !registeredAny
+                && rigsOrder == cachedRigsOrder && rigChunkCount == cachedRigChunkCount
+                && !rigsChanged && !cpuChanged && !culledChanged
+                && !timelineChanged && !bonesChanged
+                && !recentFramesChanged && cachedOffsets == 0;
+
+            var skinLayoutClean = hasCachedSkinLayout && !registeredAny
+                && rigsOrder == cachedRigsOrder && skinsOrder == cachedSkinsOrder
+                && !rigsChanged && !skinsChanged && !cpuChanged && !culledChanged
+                && !sharedChanged && !timelineChanged && !bonesChanged
+                && !shapedChanged && !bindingsChanged;
+
+            NativeArray<GpuInstance> instancesSlice = default;
+            NativeArray<GpuMotion> motionsSlice = default;
+            NativeArray<float4x4> cpuPosesSlice = default;
+            NativeArray<GpuSkinJob> skinJobsSlice = default;
+            NativeArray<BonePose> offsetsSlice = default;
+            var gpuPoseCount = 0;
+            var skinMatrixCount = 0;
+            var maxRigBones = 0;
+            var singlePass = rigLayoutClean && skinLayoutClean;
+
+            if (singlePass)
             {
-                var counted = new RigCountJob
+                pipeline.ReserveSkin(cachedSkinMatrices);
+                if (pipeline.MatrixOffset != cachedMatrixOffset || pipeline.InfluenceOffset != cachedInfluenceOffset)
                 {
-                    Rigs = GetComponentTypeHandle<Rig>(true),
-                    States = GetBufferTypeHandle<ClipState>(true),
-                    Clips = GetBufferTypeHandle<ClipAsset>(true),
-                    Masks = GetBufferTypeHandle<MaskAsset>(true),
-                    Cpu = GetComponentTypeHandle<CpuEngine>(true),
-                    Timelines = GetComponentTypeHandle<SharedTimeline>(true),
-                    Frames = GetComponentTypeHandle<RecentFrames>(true),
-                    Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
-                    BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
-                    Counts = rigCounts
-                }.ScheduleParallel(rigs, Dependency);
-                counted = new SkinCountJob { Skins = GetComponentTypeHandle<Skin>(true), Counts = skinCounts }.ScheduleParallel(skins, counted);
-                new LayoutJob { RigCounts = rigCounts, SkinCounts = skinCounts, Totals = totals }.Schedule(counted).Complete();
+                    skinLayoutClean = false;
+                    singlePass = false;
+                }
             }
 
-            pipeline.ReserveSkin(totals[5]);
-            var instances = new NativeArray<GpuInstance>(totals[0], Allocator.TempJob);
-            var motions = new NativeArray<GpuMotion>(totals[2], Allocator.TempJob);
-            var cpuPoses = new NativeArray<float4x4>(totals[3], Allocator.TempJob);
-            CpuPoseCount = totals[3];
-            var skinJobs = new NativeArray<GpuSkinJob>(totals[4], Allocator.TempJob);
-            using var moved = new NativeArray<byte>(skinCounts.Length, Allocator.TempJob);
-            var offsets = new NativeArray<BonePose>(totals[6], Allocator.TempJob);
-            using (FillMarker.Auto())
+            if (singlePass)
             {
-                var filled = new RigFillJob
+                gpuPoseCount = cachedGpuPoses;
+                CpuPoseCount = cachedCpuPoses;
+                skinMatrixCount = cachedSkinMatrices;
+                maxRigBones = cachedMaxRigBones;
+                var rigCountsSlice = rigCounts.GetSubArray(0, rigChunkCount);
+                var capsSlice = rigChunkMotionCaps.GetSubArray(0, rigChunkCount);
+                var overflowSlice = EnsureCapacity(ref overflowFlags, rigChunkCount);
+                ClearBytes(overflowSlice);
+                instancesSlice = EnsureCapacity(ref instances, cachedInstances);
+                motionsSlice = EnsureCapacity(ref motions, cachedTotalMotionCap);
+                cpuPosesSlice = EnsureCapacity(ref cpuPoses, cachedCpuPoses);
+                skinJobsSlice = EnsureCapacity(ref skinJobs, cachedSkinJobs);
+                offsetsSlice = EnsureCapacity(ref offsets, 0);
+
+                using (FillMarker.Auto())
                 {
-                    Rigs = GetComponentTypeHandle<Rig>(true),
-                    States = GetBufferTypeHandle<ClipState>(true),
-                    Clips = GetBufferTypeHandle<ClipAsset>(true),
-                    Masks = GetBufferTypeHandle<MaskAsset>(true),
-                    Cpu = GetComponentTypeHandle<CpuEngine>(true),
-                    Timelines = GetComponentTypeHandle<SharedTimeline>(true),
-                    Worlds = GetComponentTypeHandle<LocalToWorld>(true),
-                    BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
-                    Frames = GetComponentTypeHandle<RecentFrames>(true),
-                    Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
-                    Slots = GetComponentTypeHandle<PoseSlot>(),
-                    BoneWorlds = GetComponentLookup<LocalToWorld>(true),
-                    Records = pipeline.Registry.Rigs,
-                    ClipSamples = pipeline.Registry.ClipSamples,
-                    MaskBases = pipeline.Registry.MaskBases,
-                    Bases = rigCounts,
-                    GpuPoseCount = totals[1],
-                    Generation = generation,
-                    Instances = instances,
-                    Motions = motions,
-                    CpuPoses = cpuPoses,
-                    Offsets = offsets
-                }.ScheduleParallel(rigs, default);
-                filled = new SkinFillJob
+                    new RigFillJob
+                    {
+                        Rigs = GetComponentTypeHandle<Rig>(true),
+                        States = GetBufferTypeHandle<ClipState>(true),
+                        Clips = GetBufferTypeHandle<ClipAsset>(true),
+                        Masks = GetBufferTypeHandle<MaskAsset>(true),
+                        Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                        Culled = GetComponentTypeHandle<RigCulled>(true),
+                        Timelines = GetComponentTypeHandle<SharedTimeline>(true),
+                        Worlds = GetComponentTypeHandle<LocalToWorld>(true),
+                        BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
+                        Frames = GetComponentTypeHandle<RecentFrames>(true),
+                        Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
+                        Slots = GetComponentTypeHandle<PoseSlot>(),
+                        BoneWorlds = GetComponentLookup<LocalToWorld>(true),
+                        Records = pipeline.Registry.Rigs,
+                        ClipSamples = pipeline.Registry.ClipSamples,
+                        MaskBases = pipeline.Registry.MaskBases,
+                        Bases = rigCountsSlice,
+                        ChunkMotionCaps = capsSlice,
+                        EnforceMotionCap = true,
+                        Overflow = overflowSlice,
+                        GpuPoseCount = gpuPoseCount,
+                        Generation = generation,
+                        Instances = instancesSlice,
+                        Motions = motionsSlice,
+                        CpuPoses = cpuPosesSlice,
+                        Offsets = offsetsSlice
+                    }.ScheduleParallel(rigs, Dependency).Complete();
+                }
+
+                for (var i = 0; i < overflowSlice.Length; i++)
                 {
-                    Skins = GetComponentTypeHandle<Skin>(true),
-                    Bindings = GetComponentTypeHandle<SkinBinding>(),
-                    Slots = GetComponentLookup<PoseSlot>(true),
-                    Shaped = GetComponentLookup<ShapeDriven>(true),
-                    Timelines = GetComponentLookup<SharedTimeline>(true),
-                    SharedStates = sharedStates,
-                    BoneEntities = GetBufferLookup<BoneEntity>(true),
-                    Moved = moved,
-                    Records = pipeline.Registry.Skins,
-                    Bases = skinCounts,
-                    Generation = generation,
-                    MatrixOffset = pipeline.MatrixOffset,
-                    InfluenceOffset = pipeline.InfluenceOffset,
-                    Jobs = skinJobs
-                }.ScheduleParallel(skins, filled);
-                filled.Complete();
+                    if (overflowSlice[i] != 0)
+                    {
+                        singlePass = false;
+                        break;
+                    }
+                }
+                if (singlePass)
+                    LayoutChanged = false;
             }
 
-            LayoutChanged = !changedSkins.IsEmpty;
-            for (var i = 0; i < moved.Length && !LayoutChanged; i++)
-                LayoutChanged = moved[i] != 0;
+            if (!singlePass)
+            {
+                var rigCountsSlice = EnsureCapacity(ref rigCounts, rigChunkCount);
+                var capsSlice = EnsureCapacity(ref rigChunkMotionCaps, rigChunkCount);
+                var skinCountsSlice = skinLayoutClean ? skinCounts.GetSubArray(0, 0) : EnsureCapacity(ref skinCounts, skinChunkCount);
+                var totalsSlice = EnsureCapacity(ref totals, 8);
+
+                using (LayoutMarker.Auto())
+                {
+                    var counted = new RigCountJob
+                    {
+                        Rigs = GetComponentTypeHandle<Rig>(true),
+                        States = GetBufferTypeHandle<ClipState>(true),
+                        Clips = GetBufferTypeHandle<ClipAsset>(true),
+                        Masks = GetBufferTypeHandle<MaskAsset>(true),
+                        Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                        Culled = GetComponentTypeHandle<RigCulled>(true),
+                        Timelines = GetComponentTypeHandle<SharedTimeline>(true),
+                        Frames = GetComponentTypeHandle<RecentFrames>(true),
+                        Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
+                        BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
+                        Counts = rigCountsSlice
+                    }.ScheduleParallel(rigs, Dependency);
+                    if (!skinLayoutClean)
+                        counted = new SkinCountJob { Skins = GetComponentTypeHandle<Skin>(true), Counts = skinCountsSlice }.ScheduleParallel(skins, counted);
+                    new LayoutJob
+                    {
+                        RigCounts = rigCountsSlice,
+                        ChunkMotionCaps = capsSlice,
+                        SkinCounts = skinCountsSlice,
+                        Totals = totalsSlice,
+                        SkipSkins = skinLayoutClean,
+                        CachedSkinJobs = cachedSkinJobs,
+                        CachedSkinMatrices = cachedSkinMatrices
+                    }.Schedule(counted).Complete();
+                }
+
+                pipeline.ReserveSkin(totalsSlice[5]);
+                if (skinLayoutClean && (totalsSlice[0] != cachedInstances || totalsSlice[1] != cachedGpuPoses
+                    || totalsSlice[3] != cachedCpuPoses || pipeline.MatrixOffset != cachedMatrixOffset
+                    || pipeline.InfluenceOffset != cachedInfluenceOffset))
+                {
+                    skinLayoutClean = false;
+                    skinCountsSlice = EnsureCapacity(ref skinCounts, skinChunkCount);
+                    using (LayoutMarker.Auto())
+                    {
+                        var skinCounted = new SkinCountJob { Skins = GetComponentTypeHandle<Skin>(true), Counts = skinCountsSlice }.ScheduleParallel(skins, default);
+                        new SkinLayoutJob { SkinCounts = skinCountsSlice, Totals = totalsSlice }.Schedule(skinCounted).Complete();
+                    }
+                    pipeline.ReserveSkin(totalsSlice[5]);
+                }
+
+                gpuPoseCount = totalsSlice[1];
+                CpuPoseCount = totalsSlice[3];
+                skinMatrixCount = totalsSlice[5];
+                maxRigBones = totalsSlice[7];
+                instancesSlice = EnsureCapacity(ref instances, totalsSlice[0]);
+                motionsSlice = EnsureCapacity(ref motions, totalsSlice[2]);
+                cpuPosesSlice = EnsureCapacity(ref cpuPoses, totalsSlice[3]);
+                skinJobsSlice = EnsureCapacity(ref skinJobs, totalsSlice[4]);
+                var movedSlice = skinLayoutClean ? default : EnsureCapacity(ref moved, skinCountsSlice.Length);
+                if (!skinLayoutClean)
+                    ClearBytes(movedSlice);
+                offsetsSlice = EnsureCapacity(ref offsets, totalsSlice[6]);
+
+                using (FillMarker.Auto())
+                {
+                    var filled = new RigFillJob
+                    {
+                        Rigs = GetComponentTypeHandle<Rig>(true),
+                        States = GetBufferTypeHandle<ClipState>(true),
+                        Clips = GetBufferTypeHandle<ClipAsset>(true),
+                        Masks = GetBufferTypeHandle<MaskAsset>(true),
+                        Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                        Culled = GetComponentTypeHandle<RigCulled>(true),
+                        Timelines = GetComponentTypeHandle<SharedTimeline>(true),
+                        Worlds = GetComponentTypeHandle<LocalToWorld>(true),
+                        BoneEntities = GetBufferTypeHandle<BoneEntity>(true),
+                        Frames = GetComponentTypeHandle<RecentFrames>(true),
+                        Transitions = GetBufferTypeHandle<GpuBoneTransition>(true),
+                        Slots = GetComponentTypeHandle<PoseSlot>(),
+                        BoneWorlds = GetComponentLookup<LocalToWorld>(true),
+                        Records = pipeline.Registry.Rigs,
+                        ClipSamples = pipeline.Registry.ClipSamples,
+                        MaskBases = pipeline.Registry.MaskBases,
+                        Bases = rigCountsSlice,
+                        ChunkMotionCaps = capsSlice,
+                        EnforceMotionCap = false,
+                        Overflow = EnsureCapacity(ref overflowFlags, 0),
+                        GpuPoseCount = gpuPoseCount,
+                        Generation = generation,
+                        Instances = instancesSlice,
+                        Motions = motionsSlice,
+                        CpuPoses = cpuPosesSlice,
+                        Offsets = offsetsSlice
+                    }.ScheduleParallel(rigs, default);
+                    if (!skinLayoutClean)
+                    {
+                        filled = new SkinFillJob
+                        {
+                            Skins = GetComponentTypeHandle<Skin>(true),
+                            Bindings = GetComponentTypeHandle<SkinBinding>(),
+                            Slots = GetComponentLookup<PoseSlot>(true),
+                            Shaped = GetComponentLookup<ShapeDriven>(true),
+                            Timelines = GetComponentLookup<SharedTimeline>(true),
+                            SharedStates = sharedStates,
+                            Culled = GetComponentLookup<RigCulled>(true),
+                            BoneEntities = GetBufferLookup<BoneEntity>(true),
+                            Moved = movedSlice,
+                            Records = pipeline.Registry.Skins,
+                            Bases = skinCountsSlice,
+                            Generation = generation,
+                            MatrixOffset = pipeline.MatrixOffset,
+                            InfluenceOffset = pipeline.InfluenceOffset,
+                            Jobs = skinJobsSlice
+                        }.ScheduleParallel(skins, filled);
+                    }
+                    filled.Complete();
+                }
+
+                if (skinLayoutClean)
+                {
+                    LayoutChanged = false;
+                }
+                else
+                {
+                    LayoutChanged = skinsChanged || !hasCachedSkinLayout || totalsSlice[4] != cachedSkinJobs || totalsSlice[5] != cachedSkinMatrices;
+                    for (var i = 0; i < movedSlice.Length && !LayoutChanged; i++)
+                        LayoutChanged = movedSlice[i] != 0;
+                }
+
+                cachedRigsOrder = rigsOrder;
+                cachedSkinsOrder = skinsOrder;
+                cachedRigChunkCount = rigChunkCount;
+                cachedInstances = totalsSlice[0];
+                cachedGpuPoses = totalsSlice[1];
+                cachedTotalMotionCap = totalsSlice[2];
+                cachedCpuPoses = totalsSlice[3];
+                cachedSkinJobs = totalsSlice[4];
+                cachedSkinMatrices = totalsSlice[5];
+                cachedOffsets = totalsSlice[6];
+                cachedMaxRigBones = totalsSlice[7];
+                cachedMatrixOffset = pipeline.MatrixOffset;
+                cachedInfluenceOffset = pipeline.InfluenceOffset;
+                hasCachedSkinLayout = true;
+            }
 
             using (UploadMarker.Auto())
-                pipeline.Execute(instances, motions, cpuPoses, totals[1], skinJobs, totals[5], offsets);
-            instances.Dispose();
-            motions.Dispose();
-            cpuPoses.Dispose();
-            skinJobs.Dispose();
-            offsets.Dispose();
-            rigCounts.Dispose();
-            skinCounts.Dispose();
-            totals.Dispose();
+                pipeline.Execute(instancesSlice, motionsSlice, cpuPosesSlice, gpuPoseCount, skinJobsSlice, skinMatrixCount, offsetsSlice, !skinLayoutClean, maxRigBones <= 64);
         }
 
-        void Register()
+        bool Register(bool rigsChanged, bool skinsChanged)
         {
-            using var changedRigAssets = changedRigs.ToComponentDataArray<Rig>(Allocator.Temp);
-            foreach (var rig in changedRigAssets)
-                if (rig.Value.IsCreated)
-                    pipeline.Registry.Add(rig.Value);
-            using (var changedAssetEntities = changedAssets.ToEntityArray(Allocator.Temp))
-                foreach (var entity in changedAssetEntities)
-                {
-                    foreach (var clip in EntityManager.GetBuffer<ClipAsset>(entity, true))
-                        if (clip.Value.IsCreated)
-                            pipeline.Registry.Add(clip.Value);
-                    foreach (var mask in EntityManager.GetBuffer<MaskAsset>(entity, true))
-                        if (mask.Value.IsCreated)
-                            pipeline.Registry.Add(mask.Value);
-                }
-            using var changedSkinAssets = (changedRigAssets.Length > 0 ? skins : changedSkins).ToComponentDataArray<Skin>(Allocator.Temp);
-            foreach (var skin in changedSkinAssets)
+            var beforeRigs = pipeline.Registry.Rigs.Count;
+            var beforeSkins = pipeline.Registry.Skins.Count;
+            if (rigsChanged)
             {
-                if (!skin.Value.IsCreated || !EntityManager.HasComponent<Rig>(skin.Rig))
-                    continue;
-                var rig = EntityManager.GetComponentData<Rig>(skin.Rig).Value;
-                if (rig.IsCreated)
-                    pipeline.Registry.Add(skin.Value, rig.Value.Bones.Length);
+                using var changedRigAssets = changedRigs.ToComponentDataArray<Rig>(Allocator.Temp);
+                for (var i = 0; i < changedRigAssets.Length; i++)
+                {
+                    var rig = changedRigAssets[i];
+                    if (rig.Value.IsCreated)
+                        pipeline.Registry.Add(rig.Value);
+                }
             }
+            if (!changedAssets.IsEmpty)
+            {
+                using var changedAssetEntities = changedAssets.ToEntityArray(Allocator.Temp);
+                for (var i = 0; i < changedAssetEntities.Length; i++)
+                {
+                    var entity = changedAssetEntities[i];
+                    var clips = EntityManager.GetBuffer<ClipAsset>(entity, true);
+                    for (var c = 0; c < clips.Length; c++)
+                        if (clips[c].Value.IsCreated)
+                            pipeline.Registry.Add(clips[c].Value);
+                    var masks = EntityManager.GetBuffer<MaskAsset>(entity, true);
+                    for (var m = 0; m < masks.Length; m++)
+                        if (masks[m].Value.IsCreated)
+                            pipeline.Registry.Add(masks[m].Value);
+                }
+            }
+            if (rigsChanged || skinsChanged)
+            {
+                using var changedSkinAssets = (rigsChanged ? skins : changedSkins).ToComponentDataArray<Skin>(Allocator.Temp);
+                for (var i = 0; i < changedSkinAssets.Length; i++)
+                {
+                    var skin = changedSkinAssets[i];
+                    if (!skin.Value.IsCreated || !EntityManager.HasComponent<Rig>(skin.Rig))
+                        continue;
+                    var rig = EntityManager.GetComponentData<Rig>(skin.Rig).Value;
+                    if (rig.IsCreated)
+                        pipeline.Registry.Add(skin.Value, rig.Value.Bones.Length);
+                }
+            }
+            return pipeline.Registry.Rigs.Count != beforeRigs || pipeline.Registry.Skins.Count != beforeSkins;
         }
 
         static bool OnCpu(in ArchetypeChunk chunk, ref ComponentTypeHandle<CpuEngine> handle, int index) =>
+            chunk.Has(ref handle) && chunk.IsComponentEnabled(ref handle, index);
+
+        static bool IsCulled(in ArchetypeChunk chunk, ref ComponentTypeHandle<RigCulled> handle, int index) =>
             chunk.Has(ref handle) && chunk.IsComponentEnabled(ref handle, index);
 
         static bool OffsetsLive(in ArchetypeChunk chunk, ref ComponentTypeHandle<RecentFrames> frames, ref BufferTypeHandle<GpuBoneTransition> transitions, int index, int boneCount) =>
@@ -208,7 +494,7 @@ namespace SA
 
         internal struct RigTally
         {
-            public int Instances, GpuBones, Motions, CpuBones, Offsets;
+            public int Instances, GpuBones, Motions, CpuBones, Offsets, MaxBones;
 
             public static RigTally operator +(RigTally a, RigTally b) => new RigTally
             {
@@ -216,7 +502,8 @@ namespace SA
                 GpuBones = a.GpuBones + b.GpuBones,
                 Motions = a.Motions + b.Motions,
                 CpuBones = a.CpuBones + b.CpuBones,
-                Offsets = a.Offsets + b.Offsets
+                Offsets = a.Offsets + b.Offsets,
+                MaxBones = math.max(a.MaxBones, b.MaxBones)
             };
         }
 
@@ -228,6 +515,7 @@ namespace SA
             [ReadOnly] public BufferTypeHandle<ClipAsset> Clips;
             [ReadOnly] public BufferTypeHandle<MaskAsset> Masks;
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
+            [ReadOnly] public ComponentTypeHandle<RigCulled> Culled;
             [ReadOnly] public ComponentTypeHandle<SharedTimeline> Timelines;
             [ReadOnly] public ComponentTypeHandle<RecentFrames> Frames;
             [ReadOnly] public BufferTypeHandle<GpuBoneTransition> Transitions;
@@ -238,14 +526,12 @@ namespace SA
             {
                 var rigs = chunk.GetNativeArray(ref Rigs);
                 var states = chunk.GetBufferAccessor(ref States);
-                var clips = chunk.GetBufferAccessor(ref Clips);
-                var masks = chunk.GetBufferAccessor(ref Masks);
                 var counts = default(RigTally);
                 var poseOnly = chunk.Has(ref Timelines) && !chunk.Has(ref BoneEntities);
                 for (var i = 0; i < chunk.Count; i++)
                 {
                     var reference = rigs[i].Value;
-                    if (!reference.IsCreated || poseOnly)
+                    if (!reference.IsCreated || poseOnly || IsCulled(chunk, ref Culled, i))
                         continue;
                     ref var rig = ref reference.Value;
                     if (OnCpu(chunk, ref Cpu, i))
@@ -255,12 +541,10 @@ namespace SA
                     }
                     counts.Instances += 1;
                     counts.GpuBones += rig.Bones.Length;
+                    counts.MaxBones = math.max(counts.MaxBones, rig.Bones.Length);
                     if (OffsetsLive(chunk, ref Frames, ref Transitions, i, rig.Bones.Length))
                         counts.Offsets += rig.Bones.Length;
-                    var list = states[i];
-                    for (var s = 0; s < list.Length; s++)
-                        if (Evaluation.Contributes(ref rig, clips[i].AsNativeArray().AsReadOnlySpan(), masks[i].AsNativeArray().AsReadOnlySpan(), list[s]))
-                            counts.Motions++;
+                    counts.Motions += states[i].Length;
                 }
                 Counts[unfilteredChunkIndex] = counts;
             }
@@ -290,8 +574,12 @@ namespace SA
         struct LayoutJob : IJob
         {
             public NativeArray<RigTally> RigCounts;
+            public NativeArray<int> ChunkMotionCaps;
             public NativeArray<int2> SkinCounts;
             public NativeArray<int> Totals;
+            public bool SkipSkins;
+            public int CachedSkinJobs;
+            public int CachedSkinMatrices;
 
             public void Execute()
             {
@@ -299,8 +587,21 @@ namespace SA
                 for (var i = 0; i < RigCounts.Length; i++)
                 {
                     var count = RigCounts[i];
+                    ChunkMotionCaps[i] = count.Motions;
                     RigCounts[i] = rigSum;
                     rigSum = rigSum + count;
+                }
+                Totals[0] = rigSum.Instances;
+                Totals[1] = rigSum.GpuBones;
+                Totals[2] = rigSum.Motions;
+                Totals[3] = rigSum.CpuBones;
+                Totals[6] = rigSum.Offsets;
+                Totals[7] = rigSum.MaxBones;
+                if (SkipSkins)
+                {
+                    Totals[4] = CachedSkinJobs;
+                    Totals[5] = CachedSkinMatrices;
+                    return;
                 }
                 var skinSum = new int2(0, 1);
                 for (var i = 0; i < SkinCounts.Length; i++)
@@ -309,24 +610,40 @@ namespace SA
                     SkinCounts[i] = skinSum;
                     skinSum += count;
                 }
-                Totals[0] = rigSum.Instances;
-                Totals[1] = rigSum.GpuBones;
-                Totals[2] = rigSum.Motions;
-                Totals[3] = rigSum.CpuBones;
                 Totals[4] = skinSum.x;
                 Totals[5] = skinSum.y;
-                Totals[6] = rigSum.Offsets;
             }
         }
 
         [BurstCompile]
-        struct RigFillJob : IJobChunk
+        struct SkinLayoutJob : IJob
+        {
+            public NativeArray<int2> SkinCounts;
+            public NativeArray<int> Totals;
+
+            public void Execute()
+            {
+                var skinSum = new int2(0, 1);
+                for (var i = 0; i < SkinCounts.Length; i++)
+                {
+                    var count = SkinCounts[i];
+                    SkinCounts[i] = skinSum;
+                    skinSum += count;
+                }
+                Totals[4] = skinSum.x;
+                Totals[5] = skinSum.y;
+            }
+        }
+
+        [BurstCompile]
+        unsafe struct RigFillJob : IJobChunk
         {
             [ReadOnly] public ComponentTypeHandle<Rig> Rigs;
             [ReadOnly] public BufferTypeHandle<ClipState> States;
             [ReadOnly] public BufferTypeHandle<ClipAsset> Clips;
             [ReadOnly] public BufferTypeHandle<MaskAsset> Masks;
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
+            [ReadOnly] public ComponentTypeHandle<RigCulled> Culled;
             [ReadOnly] public ComponentTypeHandle<SharedTimeline> Timelines;
             [ReadOnly] public ComponentTypeHandle<LocalToWorld> Worlds;
             [ReadOnly] public BufferTypeHandle<BoneEntity> BoneEntities;
@@ -338,6 +655,9 @@ namespace SA
             [ReadOnly] public NativeHashMap<Hash128, int> ClipSamples;
             [ReadOnly] public NativeHashMap<Hash128, int> MaskBases;
             [ReadOnly] public NativeArray<RigTally> Bases;
+            [ReadOnly] public NativeArray<int> ChunkMotionCaps;
+            public bool EnforceMotionCap;
+            [NativeDisableParallelForRestriction] public NativeArray<byte> Overflow;
             public int GpuPoseCount;
             public ulong Generation;
             [NativeDisableParallelForRestriction] public NativeArray<GpuInstance> Instances;
@@ -357,6 +677,17 @@ namespace SA
                 var poseOnly = !hasBones && chunk.Has(ref Timelines);
                 var boneEntities = hasBones ? chunk.GetBufferAccessor(ref BoneEntities) : default;
                 var at = Bases[unfilteredChunkIndex];
+                var chunkMotionEnd = EnforceMotionCap ? at.Motions + ChunkMotionCaps[unfilteredChunkIndex] : int.MaxValue;
+                var hasLastRig = false;
+                var lastRigId = default(Hash128);
+                var lastRigRecord = default(RigRecord);
+                var lastRigFound = false;
+                var clipPtrs = stackalloc void*[32];
+                var clipVals = stackalloc int[32];
+                UnsafeUtility.MemClear(clipPtrs, 32 * sizeof(void*));
+                var maskPtrs = stackalloc void*[16];
+                var maskVals = stackalloc int[16];
+                UnsafeUtility.MemClear(maskPtrs, 16 * sizeof(void*));
                 for (var i = 0; i < chunk.Count; i++)
                 {
                     var reference = rigs[i].Value;
@@ -366,7 +697,8 @@ namespace SA
                     {
                         ref var rig = ref reference.Value;
                         boneCount = rig.Bones.Length;
-                        if (!poseOnly && OnCpu(chunk, ref Cpu, i))
+                        var culled = IsCulled(chunk, ref Culled, i);
+                        if (!culled && !poseOnly && OnCpu(chunk, ref Cpu, i))
                         {
                             slot = GpuPoseCount + at.CpuBones;
                             var rigFromWorld = math.inverse(worlds[i].Value);
@@ -379,11 +711,12 @@ namespace SA
                             }
                             at.CpuBones += boneCount;
                         }
-                        else if (!poseOnly && Records.TryGetValue(rig.Id, out var record))
+                        else if (!culled && !poseOnly && TryGetRigRecord(rig.Id, ref lastRigId, ref lastRigRecord, ref lastRigFound, ref hasLastRig, out var record))
                         {
                             slot = at.GpuBones;
                             var motionBase = at.Motions;
-                            FillMotions(ref rig, states[i], clips[i], masks[i], ref at);
+                            if (!FillMotions(ref rig, states[i], clips[i], masks[i], ref at, chunkMotionEnd, unfilteredChunkIndex, clipPtrs, clipVals, maskPtrs, maskVals))
+                                return;
                             var offsetBase = at.Offsets;
                             if (OffsetsLive(chunk, ref Frames, ref Transitions, i, boneCount))
                             {
@@ -408,24 +741,93 @@ namespace SA
                     slots[i] = new PoseSlot { Base = slot, BoneCount = boneCount, Generation = Generation };
                 }
             }
-            void FillMotions(ref RigBlob rig, DynamicBuffer<ClipState> list, DynamicBuffer<ClipAsset> clips, DynamicBuffer<MaskAsset> masks, ref RigTally at)
+
+            bool TryGetRigRecord(Hash128 id, ref Hash128 lastId, ref RigRecord lastRecord, ref bool lastFound, ref bool hasLast, out RigRecord record)
+            {
+                if (!hasLast || id != lastId)
+                {
+                    lastId = id;
+                    lastFound = Records.TryGetValue(id, out lastRecord);
+                    hasLast = true;
+                }
+                record = lastRecord;
+                return lastFound;
+            }
+
+            int LookupClip(Hash128 id, int clipIdx, System.ReadOnlySpan<ClipAsset> assets, void** clipPtrs, int* clipVals)
+            {
+                if ((uint)clipIdx < 32u)
+                {
+                    var ptr = assets[clipIdx].Value.GetUnsafePtr();
+                    if (ptr != null && clipPtrs[clipIdx] == ptr)
+                        return clipVals[clipIdx];
+                    var val = ClipSamples[id];
+                    if (ptr != null)
+                    {
+                        clipPtrs[clipIdx] = ptr;
+                        clipVals[clipIdx] = val;
+                    }
+                    return val;
+                }
+                return ClipSamples[id];
+            }
+
+            int LookupMask(Hash128 id, int maskIdx, System.ReadOnlySpan<MaskAsset> masks, void** maskPtrs, int* maskVals)
+            {
+                if ((uint)maskIdx < 16u)
+                {
+                    var ptr = masks[maskIdx].Value.GetUnsafePtr();
+                    if (ptr != null && maskPtrs[maskIdx] == ptr)
+                        return maskVals[maskIdx];
+                    var val = MaskBases[id];
+                    if (ptr != null)
+                    {
+                        maskPtrs[maskIdx] = ptr;
+                        maskVals[maskIdx] = val;
+                    }
+                    return val;
+                }
+                return MaskBases[id];
+            }
+
+            bool FillMotions(ref RigBlob rig, DynamicBuffer<ClipState> list, DynamicBuffer<ClipAsset> clips, DynamicBuffer<MaskAsset> masks, ref RigTally at,
+                int chunkMotionEnd, int chunkIndex, void** clipPtrs, int* clipVals, void** maskPtrs, int* maskVals)
             {
                 var states = list.AsNativeArray().AsReadOnlySpan();
                 var assets = clips.AsNativeArray().AsReadOnlySpan();
                 var maskAssets = masks.AsNativeArray().AsReadOnlySpan();
+                if (LayerOrder.IsOrdered(states))
+                {
+                    for (var i = 0; i < states.Length; i++)
+                        if (!FillMotion(ref rig, states[i], assets, maskAssets, ref at, chunkMotionEnd, chunkIndex, clipPtrs, clipVals, maskPtrs, maskVals))
+                            return false;
+                    return true;
+                }
                 System.Span<int> order = stackalloc int[states.Length];
                 LayerOrder.Of(states, order);
                 foreach (var i in order)
-                    FillMotion(ref rig, states[i], assets, maskAssets, ref at);
+                    if (!FillMotion(ref rig, states[i], assets, maskAssets, ref at, chunkMotionEnd, chunkIndex, clipPtrs, clipVals, maskPtrs, maskVals))
+                        return false;
+                return true;
             }
 
-            void FillMotion(ref RigBlob rig, in ClipState state, System.ReadOnlySpan<ClipAsset> assets, System.ReadOnlySpan<MaskAsset> masks, ref RigTally at)
+            bool FillMotion(ref RigBlob rig, in ClipState state, System.ReadOnlySpan<ClipAsset> assets, System.ReadOnlySpan<MaskAsset> masks, ref RigTally at,
+                int chunkMotionEnd, int chunkIndex, void** clipPtrs, int* clipVals, void** maskPtrs, int* maskVals)
             {
                 if (!Evaluation.Contributes(ref rig, assets, masks, state))
-                    return;
+                    return true;
+                if (EnforceMotionCap && at.Motions >= chunkMotionEnd)
+                {
+                    Overflow[chunkIndex] = 1;
+                    return false;
+                }
                 ref var clip = ref assets[state.Clip.Index].Value.Value;
                 var mask = masks[state.Mask.Index].Value;
-                Motions[at.Motions++] = GpuFrame.Motion(ref clip, state, ClipSamples[clip.Id], MaskBases[mask.Value.Id], Evaluation.Mirrored(assets, state));
+                Motions[at.Motions++] = GpuFrame.Motion(ref clip, state,
+                    LookupClip(clip.Id, state.Clip.Index, assets, clipPtrs, clipVals),
+                    LookupMask(mask.Value.Id, state.Mask.Index, masks, maskPtrs, maskVals),
+                    Evaluation.Mirrored(assets, state));
+                return true;
             }
         }
 
@@ -438,6 +840,7 @@ namespace SA
             [ReadOnly] public ComponentLookup<ShapeDriven> Shaped;
             [ReadOnly] public ComponentLookup<SharedTimeline> Timelines;
             [ReadOnly] public ComponentLookup<SharedPoseState> SharedStates;
+            [ReadOnly] public ComponentLookup<RigCulled> Culled;
             [ReadOnly] public BufferLookup<BoneEntity> BoneEntities;
             [NativeDisableParallelForRestriction] public NativeArray<byte> Moved;
             [ReadOnly] public NativeHashMap<Hash128, int3> Records;
@@ -454,6 +857,10 @@ namespace SA
                 var next = new NativeArray<SkinBinding>(chunk.Count, Allocator.Temp);
                 var at = Bases[unfilteredChunkIndex];
                 var changed = false;
+                var hasLastSkin = false;
+                var lastSkinId = default(Hash128);
+                var lastRecord = default(int3);
+                var lastFound = false;
                 for (var i = 0; i < chunk.Count; i++)
                 {
                     var skin = skins[i];
@@ -462,17 +869,24 @@ namespace SA
                     if (skin.Value.IsCreated)
                     {
                         ref var blob = ref skin.Value.Value;
+                        if (!hasLastSkin || blob.Id != lastSkinId)
+                        {
+                            lastSkinId = blob.Id;
+                            lastFound = Records.TryGetValue(blob.Id, out lastRecord);
+                            hasLastSkin = true;
+                        }
                         var shared = Timelines.HasComponent(skin.Rig);
                         var poseOnly = shared && !BoneEntities.HasBuffer(skin.Rig);
-                        if (blob.Bones.Length == blob.Bindposes.Length && Records.TryGetValue(blob.Id, out var record)
+                        var rigCulled = Culled.HasComponent(skin.Rig) && Culled.IsComponentEnabled(skin.Rig);
+                        if (blob.Bones.Length == blob.Bindposes.Length && lastFound
                             && Slots.TryGetComponent(skin.Rig, out var slot) && slot.Generation == Generation
-                            && (poseOnly || slot.Base >= 0) && record.z < slot.BoneCount)
+                            && (poseOnly || rigCulled || slot.Base >= 0) && lastRecord.z < slot.BoneCount)
                         {
                             var outputBase = (uint)(MatrixOffset + at.y);
-                            binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = (uint)(InfluenceOffset + record.y) };
-                            var culled = shared && SharedStates.TryGetComponent(skin.Rig, out var state) && state.Culled != 0;
+                            binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = (uint)(InfluenceOffset + lastRecord.y) };
+                            var culled = rigCulled || (shared && SharedStates.TryGetComponent(skin.Rig, out var state) && state.Culled != 0);
                             if (!poseOnly && !culled && !Shaped.HasComponent(skin.Rig))
-                                job = new GpuSkinJob { Skin = (uint)record.x, PoseBase = (uint)slot.Base, OutputBase = outputBase };
+                                job = new GpuSkinJob { Skin = (uint)lastRecord.x, PoseBase = (uint)slot.Base, OutputBase = outputBase };
                         }
                         at.y += blob.Bones.Length;
                     }
