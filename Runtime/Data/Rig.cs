@@ -68,4 +68,34 @@ namespace SA
     {
         public float Value;
     }
+
+    public struct RigCulled : IComponentData, IEnableableComponent
+    {
+    }
+
+    public static class RigControl
+    {
+        public static void SetCulled(EntityManager manager, Entity rig, bool culled)
+        {
+            if (!manager.HasComponent<RigCulled>(rig))
+            {
+                if (!culled)
+                    return;
+                manager.AddComponent<RigCulled>(rig);
+            }
+            manager.SetComponentEnabled<RigCulled>(rig, culled);
+        }
+
+        public static bool IsCulled(EntityManager manager, Entity rig) =>
+            manager.HasComponent<RigCulled>(rig) && manager.IsComponentEnabled<RigCulled>(rig);
+
+        public static void EnableGpuSkinning(EntityManager manager, Entity rig)
+        {
+            if (!manager.HasComponent<PoseSlot>(rig))
+                manager.AddComponentData(rig, new PoseSlot { Base = -1 });
+        }
+
+        public static void EnableGpuSkinning(EntityCommandBuffer ecb, Entity rig) =>
+            ecb.AddComponent(rig, new PoseSlot { Base = -1 });
+    }
 }

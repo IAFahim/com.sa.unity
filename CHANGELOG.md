@@ -1,3 +1,10 @@
+0.4.2
+-----
+
+- `RigCulled` (enableable component) and `RigControl` (`SetCulled`, `IsCulled`, `EnableGpuSkinning`) let callers hold a rig's pose and skin palette while clips continue advancing, or promote a rig to GPU skinning directly from ECS.
+- `SkinningSystem` caches rig and skin layouts across frames, copies culled skin palettes across slot moves or buffer growth, and falls back to `{0, 0}` when a culled skin has no populated palette yet.
+- `Animation.compute` evaluates single-pass shared-memory pose and matrix passes for small rigs (<= 64 bones) with bounded hierarchy parent reads, while keeping CPU and GPU culled transitions in lockstep.
+
 0.4.1
 -----
 

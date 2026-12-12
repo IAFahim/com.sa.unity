@@ -5,6 +5,14 @@ namespace SA
 {
     internal static class LayerOrder
     {
+        internal static bool IsOrdered(ReadOnlySpan<ClipState> states)
+        {
+            for (var i = 1; i < states.Length; i++)
+                if (Before(states[i], states[i - 1]))
+                    return false;
+            return true;
+        }
+
         internal static void Of(ReadOnlySpan<ClipState> states, Span<int> order)
         {
             for (var i = 0; i < states.Length; i++)
