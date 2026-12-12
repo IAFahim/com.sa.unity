@@ -46,12 +46,14 @@ namespace SA.Editor
             const long MaxBytes = 256L * 1024 * 1024;
             const long BytesPerSample = 384;
             public readonly float Rate;
+            readonly float initialRate;
             public readonly int Frames;
             public readonly int Bones;
 
-            public ClipBudget(AnimationClip clip, float rate, int bones)
+            public ClipBudget(AnimationClip clip, float rate, int bones, float initialRate = 0f)
             {
                 Rate = ResolveSampleRate(clip, rate);
+                this.initialRate = initialRate > 0f ? initialRate : Rate;
                 Frames = FrameCount(clip, Rate);
                 Bones = bones;
             }
@@ -59,9 +61,14 @@ namespace SA.Editor
             public long Samples => (long)Frames * Bones;
             public bool Fits => Frames > 0 && Samples <= MaxBytes / BytesPerSample;
 
-            public string Rejection(AnimationClip clip) => Frames == 0
-                ? FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) cannot represent the frame count at {Rate:R} Hz for {Bones} bones (maximum {int.MaxValue} frames). Lower Sample Rate on Rig Authoring or split the clip.")
-                : FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) exceeds the sampling memory limit at {Rate:R} Hz: {Bones} bones, {Frames} frames, {Samples} samples, estimated {(decimal)Samples * BytesPerSample} bytes requested, {MaxBytes} bytes allowed. Lower Sample Rate on Rig Authoring or split the clip.");
+            public string Rejection(AnimationClip clip)
+            {
+                var limit = Frames == 0
+                    ? FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) cannot represent the frame count at {Rate:R} Hz for {Bones} bones (maximum {int.MaxValue} frames).")
+                    : FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) exceeds the sampling memory limit at {Rate:R} Hz: {Bones} bones, {Frames} frames, {Samples} samples, estimated {(decimal)Samples * BytesPerSample} bytes requested, {MaxBytes} bytes allowed.");
+                var retry = initialRate < Rate ? FormattableString.Invariant($" Adaptive sampling started at {initialRate:R} Hz.") : "";
+                return limit + retry + " Lower Sample Rate on Rig Authoring or split the clip.";
+            }
         }
 
         internal static bool FitsClipBudget(AnimationClip clip, float sampleRate, int boneCount) =>
@@ -407,7 +414,7 @@ namespace SA.Editor
             for (var factor = 1; ; factor *= 2)
             {
                 var attemptRate = rate * factor;
-                budget = new ClipBudget(clip, attemptRate, skeleton.Count);
+                budget = new ClipBudget(clip, attemptRate, skeleton.Count, rate);
                 if (!budget.Fits)
                     return default;
                 var attemptNotes = notes != null ? new List<string>() : null;
