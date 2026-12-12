@@ -210,6 +210,40 @@ namespace SA.Tests
         }
 
         [Test]
+        public void LongClipBudgetDiagnosticDistinguishesAnAdaptiveRetryFromTheFirstAttempt()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var skeleton = new List<Transform>();
+            for (var i = 0; i < 138; i++)
+                skeleton.Add(Node("Bone" + i, root, Vector3.zero, Quaternion.identity));
+            var clip = new AnimationClip { name = "Long clip with a short rise", frameRate = 30f };
+            created.Add(clip);
+            clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", new AnimationCurve(
+                new Keyframe(0f, 0f), new Keyframe(0.003f, 0f), new Keyframe(0.008f, 0.01f), new Keyframe(85f, 0.01f)));
+            Assert.IsTrue(RigBuilder.FitsClipBudget(clip, 30f, skeleton.Count));
+
+            var id = RigBuilder.RigId(root, skeleton);
+            var adaptive = RigBuilder.BuildClipWithBudget(root, skeleton, clip, 0f, id, RigBuilder.ClipKey(root, clip, 0f, id), out var retry);
+            var fixedRate = RigBuilder.BuildClipWithBudget(root, skeleton, clip, 60f, id, RigBuilder.ClipKey(root, clip, 60f, id), out var first);
+            var adaptiveCreated = adaptive.IsCreated;
+            var fixedCreated = fixedRate.IsCreated;
+            if (adaptiveCreated)
+                adaptive.Dispose();
+            if (fixedCreated)
+                fixedRate.Dispose();
+            Assert.IsFalse(adaptiveCreated || fixedCreated);
+            Assert.IsFalse(retry.Fits || first.Fits);
+            Assert.AreEqual(60f, retry.Rate);
+            Assert.AreEqual(first.Rate, retry.Rate);
+            Assert.AreEqual(5101, retry.Frames);
+            Assert.AreEqual(first.Samples, retry.Samples);
+            StringAssert.Contains("270312192 bytes requested, 268435456 bytes allowed", retry.Rejection(clip));
+            StringAssert.Contains("270312192 bytes requested, 268435456 bytes allowed", first.Rejection(clip));
+            StringAssert.Contains("Adaptive sampling started at 30 Hz", retry.Rejection(clip));
+            StringAssert.DoesNotContain("Adaptive sampling", first.Rejection(clip));
+        }
+
+        [Test]
         public void AdaptiveBakeCanAcceptNativeRateWhenTheMaximumRateWouldExceedTheBudget()
         {
             var root = Node("Root", null, Vector3.zero, Quaternion.identity);
