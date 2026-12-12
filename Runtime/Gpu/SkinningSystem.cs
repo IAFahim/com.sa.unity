@@ -48,6 +48,9 @@ namespace SA
         NativeArray<GpuSkinJob> skinJobs;
         NativeArray<byte> moved;
         NativeArray<BonePose> offsets;
+        NativeParallelHashMap<Entity, PopulatedPalette> populated;
+        NativeParallelHashMap<Entity, PopulatedPalette> nextPopulated;
+        NativeList<GpuPaletteCopy> paletteCopies;
         bool hasCachedSkinLayout;
         int cachedRigsOrder;
         int cachedSkinsOrder;
@@ -124,6 +127,9 @@ namespace SA
                 return;
             }
             pipeline = new GpuPipeline(true);
+            populated = new NativeParallelHashMap<Entity, PopulatedPalette>(64, Allocator.Persistent);
+            nextPopulated = new NativeParallelHashMap<Entity, PopulatedPalette>(64, Allocator.Persistent);
+            paletteCopies = new NativeList<GpuPaletteCopy>(64, Allocator.Persistent);
         }
 
         protected override void OnDestroy()
@@ -146,6 +152,9 @@ namespace SA
             if (skinJobs.IsCreated) skinJobs.Dispose();
             if (moved.IsCreated) moved.Dispose();
             if (offsets.IsCreated) offsets.Dispose();
+            if (populated.IsCreated) populated.Dispose();
+            if (nextPopulated.IsCreated) nextPopulated.Dispose();
+            if (paletteCopies.IsCreated) paletteCopies.Dispose();
         }
 
         static NativeArray<T> EnsureCapacity<T>(ref NativeArray<T> array, int needed) where T : unmanaged
@@ -208,6 +217,7 @@ namespace SA
             NativeArray<float4x4> cpuPosesSlice = default;
             NativeArray<GpuSkinJob> skinJobsSlice = default;
             NativeArray<BonePose> offsetsSlice = default;
+            NativeArray<GpuPaletteCopy> paletteCopiesSlice = default;
             var gpuPoseCount = 0;
             var skinMatrixCount = 0;
             var maxRigBones = 0;
@@ -346,7 +356,16 @@ namespace SA
                 skinJobsSlice = EnsureCapacity(ref skinJobs, totalsSlice[4]);
                 var movedSlice = skinLayoutClean ? default : EnsureCapacity(ref moved, skinCountsSlice.Length);
                 if (!skinLayoutClean)
+                {
                     ClearBytes(movedSlice);
+                    var neededPopulated = math.max(16, totalsSlice[4] * 2);
+                    if (nextPopulated.Capacity < neededPopulated)
+                        nextPopulated.Capacity = neededPopulated;
+                    nextPopulated.Clear();
+                    if (paletteCopies.Capacity < totalsSlice[4])
+                        paletteCopies.Capacity = math.max(16, totalsSlice[4]);
+                    paletteCopies.Clear();
+                }
                 offsetsSlice = EnsureCapacity(ref offsets, totalsSlice[6]);
 
                 using (FillMarker.Auto())
@@ -384,6 +403,7 @@ namespace SA
                     {
                         filled = new SkinFillJob
                         {
+                            Entities = GetEntityTypeHandle(),
                             Skins = GetComponentTypeHandle<Skin>(true),
                             Bindings = GetComponentTypeHandle<SkinBinding>(),
                             Slots = GetComponentLookup<PoseSlot>(true),
@@ -398,6 +418,9 @@ namespace SA
                             Generation = generation,
                             MatrixOffset = pipeline.MatrixOffset,
                             InfluenceOffset = pipeline.InfluenceOffset,
+                            Populated = populated.AsReadOnly(),
+                            NextPopulated = nextPopulated.AsParallelWriter(),
+                            PaletteCopies = paletteCopies.AsParallelWriter(),
                             Jobs = skinJobsSlice
                         }.ScheduleParallel(skins, filled);
                     }
@@ -410,6 +433,8 @@ namespace SA
                 }
                 else
                 {
+                    (populated, nextPopulated) = (nextPopulated, populated);
+                    paletteCopiesSlice = paletteCopies.AsArray();
                     LayoutChanged = skinsChanged || !hasCachedSkinLayout || totalsSlice[4] != cachedSkinJobs || totalsSlice[5] != cachedSkinMatrices;
                     for (var i = 0; i < movedSlice.Length && !LayoutChanged; i++)
                         LayoutChanged = movedSlice[i] != 0;
@@ -432,7 +457,7 @@ namespace SA
             }
 
             using (UploadMarker.Auto())
-                pipeline.Execute(instancesSlice, motionsSlice, cpuPosesSlice, gpuPoseCount, skinJobsSlice, skinMatrixCount, offsetsSlice, !skinLayoutClean, maxRigBones <= 64);
+                pipeline.Execute(instancesSlice, motionsSlice, cpuPosesSlice, gpuPoseCount, skinJobsSlice, skinMatrixCount, offsetsSlice, !skinLayoutClean, maxRigBones <= 64, paletteCopiesSlice);
         }
 
         bool Register(bool rigsChanged, bool skinsChanged)
@@ -831,9 +856,18 @@ namespace SA
             }
         }
 
+        internal struct PopulatedPalette
+        {
+            public Entity Rig;
+            public Hash128 SkinId;
+            public uint MatrixBase;
+            public uint BoneCount;
+        }
+
         [BurstCompile]
         unsafe struct SkinFillJob : IJobChunk
         {
+            [ReadOnly] public EntityTypeHandle Entities;
             [ReadOnly] public ComponentTypeHandle<Skin> Skins;
             public ComponentTypeHandle<SkinBinding> Bindings;
             [ReadOnly] public ComponentLookup<PoseSlot> Slots;
@@ -848,10 +882,14 @@ namespace SA
             public int MatrixOffset;
             public int InfluenceOffset;
             [ReadOnly] public NativeArray<int2> Bases;
+            [ReadOnly] public NativeParallelHashMap<Entity, PopulatedPalette>.ReadOnly Populated;
+            public NativeParallelHashMap<Entity, PopulatedPalette>.ParallelWriter NextPopulated;
+            public NativeList<GpuPaletteCopy>.ParallelWriter PaletteCopies;
             [NativeDisableParallelForRestriction] public NativeArray<GpuSkinJob> Jobs;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
+                var entities = chunk.GetNativeArray(Entities);
                 var skins = chunk.GetNativeArray(ref Skins);
                 var current = (SkinBinding*)chunk.GetComponentDataPtrRO(ref Bindings);
                 var next = new NativeArray<SkinBinding>(chunk.Count, Allocator.Temp);
@@ -863,6 +901,7 @@ namespace SA
                 var lastFound = false;
                 for (var i = 0; i < chunk.Count; i++)
                 {
+                    var entity = entities[i];
                     var skin = skins[i];
                     var job = new GpuSkinJob { Skin = GpuFrame.NoSkin };
                     var binding = new SkinBinding();
@@ -875,20 +914,53 @@ namespace SA
                             lastFound = Records.TryGetValue(blob.Id, out lastRecord);
                             hasLastSkin = true;
                         }
+                        var boneCount = blob.Bones.Length;
                         var shared = Timelines.HasComponent(skin.Rig);
                         var poseOnly = shared && !BoneEntities.HasBuffer(skin.Rig);
                         var rigCulled = Culled.HasComponent(skin.Rig) && Culled.IsComponentEnabled(skin.Rig);
-                        if (blob.Bones.Length == blob.Bindposes.Length && lastFound
+                        if (boneCount == blob.Bindposes.Length && lastFound
                             && Slots.TryGetComponent(skin.Rig, out var slot) && slot.Generation == Generation
                             && (poseOnly || rigCulled || slot.Base >= 0) && lastRecord.z < slot.BoneCount)
                         {
                             var outputBase = (uint)(MatrixOffset + at.y);
-                            binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = (uint)(InfluenceOffset + lastRecord.y) };
+                            var influenceBase = (uint)(InfluenceOffset + lastRecord.y);
+                            var shaped = Shaped.HasComponent(skin.Rig);
                             var culled = rigCulled || (shared && SharedStates.TryGetComponent(skin.Rig, out var state) && state.Culled != 0);
-                            if (!poseOnly && !culled && !Shaped.HasComponent(skin.Rig))
+                            if (shared || shaped)
+                            {
+                                binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = influenceBase };
+                                if (!poseOnly && !culled && !shaped)
+                                    job = new GpuSkinJob { Skin = (uint)lastRecord.x, PoseBase = (uint)slot.Base, OutputBase = outputBase };
+                            }
+                            else if (!culled)
+                            {
+                                binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = influenceBase };
                                 job = new GpuSkinJob { Skin = (uint)lastRecord.x, PoseBase = (uint)slot.Base, OutputBase = outputBase };
+                                NextPopulated.TryAdd(entity, new PopulatedPalette
+                                {
+                                    Rig = skin.Rig,
+                                    SkinId = blob.Id,
+                                    MatrixBase = outputBase,
+                                    BoneCount = (uint)boneCount
+                                });
+                            }
+                            else if (Populated.TryGetValue(entity, out var prev)
+                                && prev.Rig == skin.Rig && prev.SkinId == blob.Id
+                                && prev.BoneCount == (uint)boneCount && prev.MatrixBase > 0u)
+                            {
+                                binding = new SkinBinding { MatrixBase = outputBase, InfluenceBase = influenceBase };
+                                if (prev.MatrixBase != outputBase)
+                                    PaletteCopies.AddNoResize(new GpuPaletteCopy { SrcBase = prev.MatrixBase, DstBase = outputBase, Count = (uint)boneCount });
+                                NextPopulated.TryAdd(entity, new PopulatedPalette
+                                {
+                                    Rig = skin.Rig,
+                                    SkinId = blob.Id,
+                                    MatrixBase = outputBase,
+                                    BoneCount = (uint)boneCount
+                                });
+                            }
                         }
-                        at.y += blob.Bones.Length;
+                        at.y += boneCount;
                     }
                     Jobs[at.x + i] = job;
                     next[i] = binding;

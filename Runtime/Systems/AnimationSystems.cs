@@ -208,7 +208,7 @@ namespace SA
             state.Dependency = new TransitionJob { DeltaTime = SystemAPI.Time.DeltaTime }.ScheduleParallel(state.Dependency);
 
         [BurstCompile]
-        [WithNone(typeof(CpuEngine), typeof(SharedTimeline))]
+        [WithNone(typeof(CpuEngine), typeof(SharedTimeline), typeof(RigCulled))]
         partial struct TransitionJob : IJobEntity
         {
             public float DeltaTime;

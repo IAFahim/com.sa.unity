@@ -3,6 +3,7 @@
 #pragma kernel Skin
 #pragma kernel CopySkinMatrices COPY_SKIN_MATRICES
 #pragma kernel CopySkinInfluences COPY_SKIN_INFLUENCES
+#pragma kernel CopyPaletteRanges COPY_PALETTE_RANGES
 
 #include "Packages/com.sa.unity/Runtime/Shaders/Pose.hlsl"
 
@@ -248,10 +249,12 @@ void EvaluateSmallRig(GpuInstance instance, uint tid)
 {
     uint boneCount = instance.BoneCount;
     GpuBone gb = (GpuBone)0;
+    int cleanParent = -1;
     float3 shift = float3(0.0, 0.0, 0.0);
     if (tid < boneCount)
     {
         gb = _Bones[instance.BoneBase + tid];
+        cleanParent = (gb.Parent >= 0 && (uint)gb.Parent < boneCount) ? gb.Parent : -1;
         BonePose pose = EvaluateBoneCached(instance, tid, gb);
         if (tid < instance.OffsetCount)
         {
@@ -261,10 +264,10 @@ void EvaluateSmallRig(GpuInstance instance, uint tid)
             pose = OffsetPose(pose, offset);
         }
         CompactAffine local = CompactFromPose(pose);
-        if (gb.Parent < 0)
+        if (cleanParent < 0)
             local.C3 += shift;
         sPoses[tid] = local;
-        sParent[tid] = gb.Parent;
+        sParent[tid] = cleanParent;
         InterlockedMax(sMaxDepth, gb.Depth);
     }
     GroupMemoryBarrierWithGroupSync();
@@ -279,8 +282,8 @@ void EvaluateSmallRig(GpuInstance instance, uint tid)
             {
                 int p = sParent[tid];
                 cur = sPoses[tid];
-                nextP = p;
-                if (p >= 0)
+                nextP = -1;
+                if (p >= 0 && (uint)p < boneCount)
                 {
                     cur = MulCompact(sPoses[(uint)p], cur);
                     nextP = sParent[(uint)p];
@@ -299,9 +302,9 @@ void EvaluateSmallRig(GpuInstance instance, uint tid)
     {
         for (uint d = 1u; d <= maxDepth; d++)
         {
-            if (tid < boneCount && gb.Depth == d && gb.Parent >= 0)
+            if (tid < boneCount && gb.Depth == d && cleanParent >= 0)
             {
-                CompactAffine cur = MulCompact(sPoses[(uint)gb.Parent], sPoses[tid]);
+                CompactAffine cur = MulCompact(sPoses[(uint)cleanParent], sPoses[tid]);
                 cur.C3 += shift;
                 sPoses[tid] = cur;
             }
@@ -364,6 +367,7 @@ void EvaluatePoseLarge(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
         for (uint b = tid; b < boneCount; b += 64u)
         {
             GpuBone gb = _Bones[instance.BoneBase + b];
+            int cleanParent = (gb.Parent >= 0 && (uint)gb.Parent < boneCount) ? gb.Parent : -1;
             BonePose pose = EvaluateBoneCached(instance, b, gb);
             float3 shift = float3(0.0, 0.0, 0.0);
             if (b < instance.OffsetCount)
@@ -374,7 +378,7 @@ void EvaluatePoseLarge(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
                 pose = OffsetPose(pose, offset);
             }
             Affine local = AffineFromPose(pose);
-            if (gb.Parent < 0)
+            if (cleanParent < 0)
                 local.C3.xyz += shift;
             _Poses[instance.PoseBase + b] = local;
             InterlockedMax(sMaxDepth, gb.Depth);
@@ -386,9 +390,10 @@ void EvaluatePoseLarge(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
             for (uint b = tid; b < boneCount; b += 64u)
             {
                 GpuBone gb = _Bones[instance.BoneBase + b];
-                if (gb.Depth == d && gb.Parent >= 0)
+                int cleanParent = (gb.Parent >= 0 && (uint)gb.Parent < boneCount) ? gb.Parent : -1;
+                if (gb.Depth == d && cleanParent >= 0)
                 {
-                    Affine local = MulAffine(_Poses[instance.PoseBase + (uint)gb.Parent], _Poses[instance.PoseBase + b]);
+                    Affine local = MulAffine(_Poses[instance.PoseBase + (uint)cleanParent], _Poses[instance.PoseBase + b]);
                     if (b < instance.OffsetCount)
                         local.C3.xyz += _Offsets[instance.OffsetBase + b].Position;
                     _Poses[instance.PoseBase + b] = local;
@@ -454,5 +459,32 @@ void CopySkinInfluences(uint3 id : SV_DispatchThreadID)
         uint index = _CopyOffset + id.x;
         _Destination[index] = _Source[index];
     }
+}
+#elif defined(COPY_PALETTE_RANGES)
+struct GpuPaletteCopy
+{
+    uint SrcBase;
+    uint DstBase;
+    uint ScratchBase;
+    uint Count;
+};
+
+StructuredBuffer<GpuPaletteCopy> _PaletteCopies;
+StructuredBuffer<Affine> _Source;
+RWStructuredBuffer<Affine> _Destination;
+uint _CopyCount;
+uint _CopyDirection;
+
+[numthreads(64, 1, 1)]
+void CopyPaletteRanges(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    uint copyIndex = groupId.y * _DispatchWidth + groupId.x;
+    if (copyIndex >= _CopyCount)
+        return;
+    GpuPaletteCopy copy = _PaletteCopies[copyIndex];
+    uint srcBase = _CopyDirection == 0u ? copy.SrcBase : copy.ScratchBase;
+    uint dstBase = _CopyDirection == 0u ? copy.ScratchBase : copy.DstBase;
+    for (uint k = groupThreadId.x; k < copy.Count; k += 64u)
+        _Destination[dstBase + k] = _Source[srcBase + k];
 }
 #endif

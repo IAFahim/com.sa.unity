@@ -168,6 +168,7 @@ namespace SA.Tests
         {
             Assert.AreEqual(84, UnsafeUtility.SizeOf<GpuBone>());
             Assert.AreEqual(32, UnsafeUtility.SizeOf<GpuMotion>());
+            Assert.AreEqual(16, UnsafeUtility.SizeOf<GpuPaletteCopy>());
         }
 
         [TestCase(49, false)]
@@ -603,8 +604,9 @@ namespace SA.Tests
                 var boneEntities = new Entity[bones];
                 for (var b = 0; b < bones; b++)
                 {
-                    boneEntities[b] = manager.CreateEntity(typeof(LocalTransform), typeof(PoseDriven));
+                    boneEntities[b] = manager.CreateEntity(typeof(LocalTransform), typeof(PostTransformMatrix), typeof(PoseDriven));
                     manager.SetComponentData(boneEntities[b], LocalTransform.Identity);
+                    manager.SetComponentData(boneEntities[b], new PostTransformMatrix { Value = float4x4.identity });
                     boneBuf.Add(new BoneEntity { Value = boneEntities[b] });
                 }
 
@@ -787,5 +789,430 @@ namespace SA.Tests
 
         static uint managerBindingBase(EntityManager manager, Entity skinEntity) =>
             manager.GetComponentData<SkinBinding>(skinEntity).MatrixBase;
+
+        static void AssertPalettesBitEqual(float4x4[] expected, float4x4[] actual)
+        {
+            Assert.AreEqual(expected.Length, actual.Length);
+            for (var i = 0; i < expected.Length; i++)
+                Assert.IsTrue(expected[i].Equals(actual[i]), $"Matrix mismatch at bone {i}");
+        }
+
+        [Test]
+        public void CulledSkinUsesZeroFallbackBeforeFirstUpdateAndPreservesPaletteAcrossMoves()
+        {
+            TestRigs.RequireGpu();
+            const int bones = 16;
+            BuildSyntheticRig(bones, false, false, true, out var skeleton, out var clips, out var masks, out var skin);
+            BuildSyntheticRig(96, false, false, true, out var bigSkel, out var bigClips, out var bigMasks, out var bigSkin);
+            using var world = new World("SA.PerfTest.CulledPalette");
+            using var worldB = new World("SA.PerfTest.CulledPaletteGrower");
+            try
+            {
+                var manager = world.EntityManager;
+                var (rigA, skinA) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+                var (rigCulledBirth, skinCulledBirth) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+                var (rigFrozen1, skinFrozen1) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+                var (rigFrozen2, skinFrozen2) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+
+                foreach (var (r, phase) in new[] { (rigA, 0.05f), (rigCulledBirth, 0.2f), (rigFrozen1, 0.35f), (rigFrozen2, 0.7f) })
+                {
+                    var buf = manager.GetBuffer<ClipState>(r);
+                    Playback.Play(ref buf, Names.ClipAt(clips, 0), PlayOptions.Default);
+                    var s = buf[0];
+                    s.Phase = phase;
+                    buf[0] = s;
+                }
+                RigControl.SetCulled(manager, rigCulledBirth, true);
+
+                var playback = world.GetOrCreateSystem<PlaybackSystem>();
+                var skinning = world.GetOrCreateSystemManaged<SkinningSystem>();
+                var elapsed = 0.0;
+                void TickA()
+                {
+                    elapsed += 1.0 / 60.0;
+                    world.SetTime(new TimeData(elapsed, 1f / 60f));
+                    playback.Update(world.Unmanaged);
+                    manager.CompleteAllTrackedJobs();
+                    skinning.Update();
+                }
+
+                TickA();
+                TickA();
+                var birthBinding = manager.GetComponentData<SkinBinding>(skinCulledBirth);
+                Assert.AreEqual(0u, birthBinding.MatrixBase);
+                Assert.AreEqual(0u, birthBinding.InfluenceBase);
+
+                var b1Initial = (int)manager.GetComponentData<SkinBinding>(skinFrozen1).MatrixBase;
+                var b2Initial = (int)manager.GetComponentData<SkinBinding>(skinFrozen2).MatrixBase;
+                Assert.Greater(b1Initial, 0);
+                Assert.Greater(b2Initial, b1Initial);
+                var expectedFrozen1 = new float4x4[bones];
+                var expectedFrozen2 = new float4x4[bones];
+                skinning.SkinMatrixBuffer.GetData(expectedFrozen1, 0, b1Initial, bones);
+                skinning.SkinMatrixBuffer.GetData(expectedFrozen2, 0, b2Initial, bones);
+
+                RigControl.SetCulled(manager, rigFrozen1, true);
+                RigControl.SetCulled(manager, rigFrozen2, true);
+                TickA();
+                TickA();
+
+                manager.DestroyEntity(skinA);
+                manager.DestroyEntity(rigA);
+                TickA();
+
+                birthBinding = manager.GetComponentData<SkinBinding>(skinCulledBirth);
+                Assert.AreEqual(0u, birthBinding.MatrixBase);
+                Assert.AreEqual(0u, birthBinding.InfluenceBase);
+
+                var b1Shifted = (int)manager.GetComponentData<SkinBinding>(skinFrozen1).MatrixBase;
+                var b2Shifted = (int)manager.GetComponentData<SkinBinding>(skinFrozen2).MatrixBase;
+                Assert.Greater(b1Shifted, 0);
+                Assert.Greater(b2Shifted, 0);
+                Assert.Less(b2Shifted, b2Initial);
+                Assert.LessOrEqual(b1Shifted, b1Initial);
+                var actualFrozen1 = new float4x4[bones];
+                var actualFrozen2 = new float4x4[bones];
+                skinning.SkinMatrixBuffer.GetData(actualFrozen1, 0, b1Shifted, bones);
+                skinning.SkinMatrixBuffer.GetData(actualFrozen2, 0, b2Shifted, bones);
+                AssertPalettesBitEqual(expectedFrozen1, actualFrozen1);
+                AssertPalettesBitEqual(expectedFrozen2, actualFrozen2);
+
+                var mB = worldB.EntityManager;
+                for (var i = 0; i < 40; i++)
+                {
+                    var (rB, _) = CreateRigAndSkin(mB, bigSkel, bigClips, bigMasks, bigSkin);
+                    var stB = mB.GetBuffer<ClipState>(rB);
+                    Playback.Play(ref stB, Names.ClipAt(bigClips, 0), PlayOptions.Default);
+                }
+                worldB.SetTime(new TimeData(0.2, 1f / 60f));
+                worldB.GetOrCreateSystem<PlaybackSystem>().Update(worldB.Unmanaged);
+                mB.CompleteAllTrackedJobs();
+                worldB.GetOrCreateSystemManaged<SkinningSystem>().Update();
+
+                var (extraRig, _) = CreateRigAndSkin(manager, bigSkel, bigClips, bigMasks, bigSkin);
+                var stExtra = manager.GetBuffer<ClipState>(extraRig);
+                Playback.Play(ref stExtra, Names.ClipAt(bigClips, 0), PlayOptions.Default);
+                TickA();
+
+                var b1Grown = (int)manager.GetComponentData<SkinBinding>(skinFrozen1).MatrixBase;
+                var b2Grown = (int)manager.GetComponentData<SkinBinding>(skinFrozen2).MatrixBase;
+                Assert.Greater(b1Grown, b1Shifted);
+                Assert.Greater(b2Grown, b2Shifted);
+                skinning.SkinMatrixBuffer.GetData(actualFrozen1, 0, b1Grown, bones);
+                skinning.SkinMatrixBuffer.GetData(actualFrozen2, 0, b2Grown, bones);
+                AssertPalettesBitEqual(expectedFrozen1, actualFrozen1);
+                AssertPalettesBitEqual(expectedFrozen2, actualFrozen2);
+
+                RigControl.SetCulled(manager, rigCulledBirth, false);
+                TickA();
+                var unculledBinding = manager.GetComponentData<SkinBinding>(skinCulledBirth);
+                Assert.Greater(unculledBinding.MatrixBase, 0u);
+                Assert.Greater(unculledBinding.InfluenceBase, 0u);
+                var birthMatrices = new float4x4[bones];
+                skinning.SkinMatrixBuffer.GetData(birthMatrices, 0, (int)unculledBinding.MatrixBase, bones);
+                var birthView = manager.GetBuffer<ClipState>(rigCulledBirth, true).AsNativeArray().AsReadOnlySpan();
+                var expectedBirthPoses = new float3x4[bones];
+                for (var b = 0; b < bones; b++)
+                {
+                    var lp = Evaluation.Bone(ref skeleton.Value, clips, masks, birthView, b);
+                    var p = skeleton.Value.Bones[b].Parent;
+                    expectedBirthPoses[b] = p >= 0 ? PoseAlgebra.Mul(expectedBirthPoses[p], PoseAlgebra.Affine(lp)) : PoseAlgebra.Affine(lp);
+                }
+                ref var sv = ref skin.Value;
+                for (var k = 0; k < bones; k++)
+                    AssertMatrixNear(PoseAlgebra.Mul(PoseAlgebra.Mul(sv.MeshFromRig, expectedBirthPoses[sv.Bones[k]]), sv.Bindposes[k]), birthMatrices[k]);
+
+                var (newCulledRig, _) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+                RigControl.SetCulled(manager, newCulledRig, true);
+                manager.SetComponentData(skinFrozen1, new Skin { Value = skin, Rig = newCulledRig });
+                TickA();
+                var reassignedBinding = manager.GetComponentData<SkinBinding>(skinFrozen1);
+                Assert.AreEqual(0u, reassignedBinding.MatrixBase);
+                Assert.AreEqual(0u, reassignedBinding.InfluenceBase);
+            }
+            finally
+            {
+                DisposeRig(ref skeleton, clips, masks, ref skin);
+                DisposeRig(ref bigSkel, bigClips, bigMasks, ref bigSkin);
+            }
+        }
+
+        [Test]
+        public void CulledCpuAndGpuInertialTransitionsStayInLockstepAfterUnculling()
+        {
+            TestRigs.RequireGpu();
+            const int bones = 16;
+            const float frame = 1f / 60f;
+            const float duration = 0.5f;
+            BuildSyntheticRig(bones, false, false, true, out var skeleton, out var clips, out var masks, out var skin);
+            using var world = new World("SA.PerfTest.CulledTransitions");
+            try
+            {
+                var manager = world.EntityManager;
+                var cpuRig = manager.CreateEntity(typeof(Rig), typeof(TimeScale), typeof(PoseSlot), typeof(LocalToWorld), typeof(CpuEngine), typeof(TransitionIntent));
+                manager.SetComponentData(cpuRig, new Rig { Value = skeleton });
+                manager.SetComponentData(cpuRig, new TimeScale { Value = 1f });
+                manager.SetComponentData(cpuRig, new LocalToWorld { Value = float4x4.identity });
+                var cpuClips = manager.AddBuffer<ClipAsset>(cpuRig);
+                foreach (var c in clips) cpuClips.Add(c);
+                var cpuMasks = manager.AddBuffer<MaskAsset>(cpuRig);
+                foreach (var m in masks) cpuMasks.Add(m);
+                manager.AddBuffer<ClipState>(cpuRig);
+                manager.AddBuffer<BoneTransition>(cpuRig).Resize(bones, NativeArrayOptions.ClearMemory);
+                var boneBuf = manager.AddBuffer<BoneEntity>(cpuRig);
+                var boneEntities = new Entity[bones];
+                for (var b = 0; b < bones; b++)
+                {
+                    boneEntities[b] = manager.CreateEntity(typeof(LocalTransform), typeof(PostTransformMatrix), typeof(PoseDriven));
+                    manager.SetComponentData(boneEntities[b], LocalTransform.Identity);
+                    manager.SetComponentData(boneEntities[b], new PostTransformMatrix { Value = float4x4.identity });
+                    boneBuf.Add(new BoneEntity { Value = boneEntities[b] });
+                }
+
+                var (gpuRig, gpuSkin) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+                manager.AddBuffer<TransitionIntent>(gpuRig);
+                manager.AddBuffer<RecentClipState>(gpuRig);
+                manager.AddComponentData(gpuRig, new RecentFrames());
+                manager.AddBuffer<GpuBoneTransition>(gpuRig).Resize(bones, NativeArrayOptions.ClearMemory);
+
+                var playback = world.GetOrCreateSystem<PlaybackSystem>();
+                var cpuPose = world.GetOrCreateSystem<CpuPoseSystem>();
+                var gpuTransitions = world.GetOrCreateSystem<GpuTransitionSystem>();
+                var skinning = world.GetOrCreateSystemManaged<SkinningSystem>();
+
+                var elapsed = 0.0;
+                void Tick()
+                {
+                    elapsed += frame;
+                    world.SetTime(new TimeData(elapsed, frame));
+                    playback.Update(world.Unmanaged);
+                    cpuPose.Update(world.Unmanaged);
+                    gpuTransitions.Update(world.Unmanaged);
+                    manager.CompleteAllTrackedJobs();
+                    skinning.Update();
+                }
+
+                void Request(uint key, int clip, float seconds)
+                {
+                    foreach (var owner in new[] { cpuRig, gpuRig })
+                    {
+                        var states = manager.GetBuffer<ClipState>(owner);
+                        var intents = manager.GetBuffer<TransitionIntent>(owner);
+                        TransitionPlayback.Play(ref states, ref intents, key, Names.ClipAt(clips, clip), seconds, PlayOptions.Default);
+                    }
+                }
+
+                float4x4[] ReadCpuSkinMatrices()
+                {
+                    var model = new float3x4[bones];
+                    for (var b = 0; b < bones; b++)
+                    {
+                        var lt = manager.GetComponentData<LocalTransform>(boneEntities[b]);
+                        var pt = manager.GetComponentData<PostTransformMatrix>(boneEntities[b]);
+                        var localAffine = PoseAlgebra.Affine(math.mul(float4x4.TRS(lt.Position, lt.Rotation, lt.Scale), pt.Value));
+                        var p = skeleton.Value.Bones[b].Parent;
+                        model[b] = p >= 0 ? PoseAlgebra.Mul(model[p], localAffine) : localAffine;
+                    }
+                    ref var sv = ref skin.Value;
+                    var result = new float4x4[bones];
+                    for (var k = 0; k < bones; k++)
+                        result[k] = GpuFrame.Pack(PoseAlgebra.Mul(PoseAlgebra.Mul(sv.MeshFromRig, model[sv.Bones[k]]), sv.Bindposes[k]));
+                    return result;
+                }
+
+                void AssertGpuMatchesCpu(float tolerance = 2e-3f)
+                {
+                    var expected = ReadCpuSkinMatrices();
+                    var gpuBase = (int)manager.GetComponentData<SkinBinding>(gpuSkin).MatrixBase;
+                    Assert.Greater(gpuBase, 0);
+                    var actual = new float4x4[bones];
+                    skinning.SkinMatrixBuffer.GetData(actual, 0, gpuBase, bones);
+                    for (var k = 0; k < bones; k++)
+                        for (var col = 0; col < 4; col++)
+                            Assert.LessOrEqual(math.cmax(math.abs(expected[k][col] - actual[k][col])), tolerance);
+                }
+
+                Request(1u, 0, duration);
+                for (var i = 0; i < 10; i++)
+                    Tick();
+                Request(2u, 1, duration);
+                for (var i = 0; i < 6; i++)
+                    Tick();
+                AssertGpuMatchesCpu();
+
+                var cpuElapsedBefore = manager.GetBuffer<BoneTransition>(cpuRig)[5].Elapsed;
+                var gpuElapsedBefore = manager.GetBuffer<GpuBoneTransition>(gpuRig)[5].Elapsed;
+                Assert.Greater(gpuElapsedBefore, 0f);
+                Assert.Less(gpuElapsedBefore, 0.2f);
+                Assert.AreEqual(cpuElapsedBefore, gpuElapsedBefore, 1e-5f);
+
+                var frozenBase = (int)manager.GetComponentData<SkinBinding>(gpuSkin).MatrixBase;
+                var frozenGpu = new float4x4[bones];
+                skinning.SkinMatrixBuffer.GetData(frozenGpu, 0, frozenBase, bones);
+                var frozenCpu = manager.GetComponentData<LocalTransform>(boneEntities[5]);
+
+                RigControl.SetCulled(manager, cpuRig, true);
+                RigControl.SetCulled(manager, gpuRig, true);
+                for (var i = 0; i < 45; i++)
+                    Tick();
+
+                Assert.AreEqual(cpuElapsedBefore, manager.GetBuffer<BoneTransition>(cpuRig)[5].Elapsed, 1e-6f);
+                Assert.AreEqual(gpuElapsedBefore, manager.GetBuffer<GpuBoneTransition>(gpuRig)[5].Elapsed, 1e-6f);
+                var duringGpu = new float4x4[bones];
+                skinning.SkinMatrixBuffer.GetData(duringGpu, 0, (int)manager.GetComponentData<SkinBinding>(gpuSkin).MatrixBase, bones);
+                AssertPalettesBitEqual(frozenGpu, duringGpu);
+                Assert.AreEqual(frozenCpu.Rotation, manager.GetComponentData<LocalTransform>(boneEntities[5]).Rotation);
+
+                RigControl.SetCulled(manager, cpuRig, false);
+                RigControl.SetCulled(manager, gpuRig, false);
+                Tick();
+
+                var cpuResumed = manager.GetBuffer<BoneTransition>(cpuRig)[5].Elapsed;
+                var gpuResumed = manager.GetBuffer<GpuBoneTransition>(gpuRig)[5].Elapsed;
+                Assert.Less(cpuResumed, duration);
+                Assert.Less(gpuResumed, duration);
+                Assert.AreEqual(cpuResumed, gpuResumed, 1e-5f);
+                AssertGpuMatchesCpu();
+
+                var rawView = manager.GetBuffer<ClipState>(gpuRig, true).AsNativeArray().AsReadOnlySpan();
+                var rawPoses = new float3x4[bones];
+                for (var b = 0; b < bones; b++)
+                {
+                    var lp = Evaluation.Bone(ref skeleton.Value, clips, masks, rawView, b);
+                    var p = skeleton.Value.Bones[b].Parent;
+                    rawPoses[b] = p >= 0 ? PoseAlgebra.Mul(rawPoses[p], PoseAlgebra.Affine(lp)) : PoseAlgebra.Affine(lp);
+                }
+                ref var svRaw = ref skin.Value;
+                var gpuResumeMats = new float4x4[bones];
+                skinning.SkinMatrixBuffer.GetData(gpuResumeMats, 0, (int)manager.GetComponentData<SkinBinding>(gpuSkin).MatrixBase, bones);
+                var diffFromRaw = 0f;
+                for (var k = 0; k < bones; k++)
+                {
+                    var rawMat = GpuFrame.Pack(PoseAlgebra.Mul(PoseAlgebra.Mul(svRaw.MeshFromRig, rawPoses[svRaw.Bones[k]]), svRaw.Bindposes[k]));
+                    for (var col = 0; col < 4; col++)
+                        diffFromRaw = math.max(diffFromRaw, math.cmax(math.abs(rawMat[col] - gpuResumeMats[k][col])));
+                }
+                Assert.Greater(diffFromRaw, 5e-3f);
+
+                for (var i = 0; i < 40; i++)
+                    Tick();
+                AssertGpuMatchesCpu();
+                Assert.AreEqual(0, manager.GetComponentData<RecentFrames>(gpuRig).Offsets & RecentFrames.Added);
+
+                RigControl.SetCulled(manager, cpuRig, true);
+                RigControl.SetCulled(manager, gpuRig, true);
+                Request(3u, 2, 0.4f);
+                for (var i = 0; i < 10; i++)
+                    Tick();
+                Assert.IsTrue(manager.GetBuffer<TransitionIntent>(cpuRig)[0].Pending);
+                Assert.IsTrue(manager.GetBuffer<TransitionIntent>(gpuRig)[0].Pending);
+
+                RigControl.SetCulled(manager, cpuRig, false);
+                RigControl.SetCulled(manager, gpuRig, false);
+                Tick();
+                Assert.IsFalse(manager.GetBuffer<TransitionIntent>(cpuRig)[0].Pending);
+                Assert.IsFalse(manager.GetBuffer<TransitionIntent>(gpuRig)[0].Pending);
+                AssertGpuMatchesCpu();
+            }
+            finally
+            {
+                DisposeRig(ref skeleton, clips, masks, ref skin);
+            }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SmallRigWithDeepBranchAndInvalidParentDoesNotReadOutOfBounds(bool allSmallRigs)
+        {
+            TestRigs.RequireGpu();
+            const int boneCount = 16;
+            BuildSyntheticRig(boneCount, false, false, true, out var baseSkeleton, out var clips, out var masks, out var skin);
+            BlobAssetReference<RigBlob> skeleton = default;
+            using var world = new World("SA.PerfTest.InvalidParents");
+            using var pipeline = new GpuPipeline();
+            try
+            {
+                using (var builder = new BlobBuilder(Allocator.Temp))
+                {
+                    ref var src = ref baseSkeleton.Value;
+                    ref var dst = ref builder.ConstructRoot<RigBlob>();
+                    dst.Id = src.Id;
+                    var dstBones = builder.Allocate(ref dst.Bones, boneCount);
+                    for (var b = 0; b < boneCount; b++)
+                    {
+                        var bone = src.Bones[b];
+                        if (b <= 11) bone.Parent = b - 1;
+                        else if (b == 12) bone.Parent = 999;
+                        else if (b == 13) bone.Parent = -5;
+                        else if (b == 14) bone.Parent = 14;
+                        else bone.Parent = 12;
+                        dstBones[b] = bone;
+                    }
+                    skeleton = builder.CreateBlobAssetReference<RigBlob>(Allocator.Persistent);
+                }
+
+                var states = world.EntityManager.AddBuffer<ClipState>(world.EntityManager.CreateEntity());
+                Playback.Play(ref states, Names.ClipAt(clips, 0), PlayOptions.Default);
+                Playback.Step(ref states, clips, 0.35f);
+
+                pipeline.Registry.Add(skeleton);
+                foreach (var c in clips) pipeline.Registry.Add(c.Value);
+                foreach (var m in masks) pipeline.Registry.Add(m.Value);
+                pipeline.Registry.Add(skin, boneCount);
+
+                Assert.AreEqual(-1, pipeline.Registry.Bones[12].Parent);
+                Assert.AreEqual(0u, pipeline.Registry.Bones[12].Depth);
+                Assert.AreEqual(-1, pipeline.Registry.Bones[13].Parent);
+                Assert.AreEqual(0u, pipeline.Registry.Bones[13].Depth);
+                Assert.AreEqual(-1, pipeline.Registry.Bones[14].Parent);
+                Assert.AreEqual(0u, pipeline.Registry.Bones[14].Depth);
+                Assert.AreEqual(12, pipeline.Registry.Bones[15].Parent);
+                Assert.AreEqual(1u, pipeline.Registry.Bones[15].Depth);
+                Assert.AreEqual(11u, pipeline.Registry.Bones[11].Depth);
+
+                var record = pipeline.Registry.Rigs[skeleton.Value.Id];
+                var view = TestRigs.View(states);
+                var motions = new NativeArray<GpuMotion>(1, Allocator.Temp);
+                motions[0] = GpuFrame.Motion(ref clips[0].Value.Value, view[0],
+                    pipeline.Registry.ClipSamples[clips[0].Value.Value.Id],
+                    pipeline.Registry.MaskBases[masks[0].Value.Value.Id]);
+                var instances = new NativeArray<GpuInstance>(1, Allocator.Temp);
+                instances[0] = new GpuInstance
+                {
+                    BoneBase = (uint)record.BoneBase,
+                    BoneCount = (uint)boneCount,
+                    PoseBase = 0,
+                    MotionBase = 0,
+                    MotionCount = 1,
+                    OffsetBase = 0,
+                    OffsetCount = 0
+                };
+                using var offsets = new NativeArray<BonePose>(0, Allocator.Temp);
+                using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
+                using var jobs = new NativeArray<GpuSkinJob>(0, Allocator.Temp);
+                pipeline.Execute(instances, motions, cpuPoses, boneCount, jobs, 1, offsets, true, allSmallRigs);
+
+                var poses = new float4x4[boneCount];
+                pipeline.Poses.Buffer.GetData(poses, 0, 0, boneCount);
+                var expected = new float3x4[boneCount];
+                for (var b = 0; b < boneCount; b++)
+                {
+                    var lp = PoseAlgebra.Affine(Evaluation.Bone(ref skeleton.Value, clips, masks, view, b));
+                    var p = pipeline.Registry.Bones[b].Parent;
+                    expected[b] = p >= 0 ? PoseAlgebra.Mul(expected[p], lp) : lp;
+                    for (var col = 0; col < 4; col++)
+                        Assert.IsTrue(math.all(math.isfinite(poses[b][col])));
+                    AssertMatrixNear(expected[b], poses[b]);
+                }
+
+                motions.Dispose();
+                instances.Dispose();
+            }
+            finally
+            {
+                if (skeleton.IsCreated) skeleton.Dispose();
+                DisposeRig(ref baseSkeleton, clips, masks, ref skin);
+            }
+        }
     }
 }
