@@ -265,6 +265,52 @@ namespace SA.Tests
         }
 
         [Test]
+        public void AdaptiveBakeKeepsAnOffAxisTipWithinToleranceAtQuarterPoints()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var hips = Node("Hips", root, Vector3.up, Quaternion.identity);
+            var arm = Node("Arm", hips, Vector3.zero, Quaternion.identity);
+            var tip = Node("Tip", arm, new Vector3(1.5f, 0f, 0f), Quaternion.identity);
+            var clip = new AnimationClip { name = "Quarter points", frameRate = 25f };
+            created.Add(clip);
+            clip.SetCurve("Hips/Arm", typeof(Transform), "localEulerAnglesRaw.z", new AnimationCurve(
+                new Keyframe(0f, 0f), new Keyframe(0.20f, 0f), new Keyframe(0.21f, 0.8f),
+                new Keyframe(0.22f, 0f), new Keyframe(0.23f, -0.8f), new Keyframe(0.24f, 0f), new Keyframe(1f, 0f)));
+            var errors = new List<string>();
+            var skeleton = RigBuilder.Skeleton(root, new[] { clip }, new SkinAuthoring[0], errors);
+            Assert.IsEmpty(errors);
+            var armIndex = skeleton.IndexOf(arm);
+            var tipIndex = skeleton.IndexOf(tip);
+            var id = RigBuilder.RigId(root, skeleton);
+            using var fixedRate = RigBuilder.BuildClip(root, skeleton, clip, 25f, id, RigBuilder.ClipKey(root, clip, 25f, id));
+            using var adaptive = RigBuilder.BuildClip(root, skeleton, clip, 0f, id, RigBuilder.ClipKey(root, clip, 0f, id));
+            Assert.IsTrue(fixedRate.IsCreated && adaptive.IsCreated);
+
+            float2 Measure(ref Clip baked, float time)
+            {
+                clip.SampleAnimation(root.gameObject, time);
+                var frame = time / baked.Duration * (baked.FrameCount - 1);
+                var playedArm = Sampling.At(ref baked, skeleton.Count, armIndex, frame);
+                var playedTip = Sampling.At(ref baked, skeleton.Count, tipIndex, frame);
+                var tipInHips = playedArm.Position + math.rotate(playedArm.Rotation, playedArm.Scale * playedTip.Position);
+                var positionError = Vector3.Distance(hips.TransformPoint(tipInHips), tip.position);
+                return new float2(positionError, Gap(playedArm, RigBuilder.Local(arm)).y);
+            }
+
+            foreach (var time in new[] { 0.20f, 0.22f, 0.24f })
+                Assert.Less(Measure(ref fixedRate.Value, time).x, 0.0001f);
+            foreach (var time in new[] { 0.21f, 0.23f })
+                Assert.Greater(Measure(ref fixedRate.Value, time).x, 0.02f);
+
+            var maximum = float2.zero;
+            for (var tick = 80; tick <= 96; tick++)
+                maximum = math.max(maximum, Measure(ref adaptive.Value, tick / 400f));
+            TestContext.WriteLine(System.FormattableString.Invariant($"Frames {adaptive.Value.FrameCount}, maximum {maximum.y:F5} deg / {maximum.x * 100f:F5} cm"));
+            Assert.LessOrEqual(maximum.y, 1f);
+            Assert.LessOrEqual(maximum.x, 0.01f);
+        }
+
+        [Test]
         public void BakedClipsFollowUnityCurvesBetweenSamples()
         {
             var root = Node("Root", null, new Vector3(5, 0, 0), Quaternion.Euler(0, 90, 0));
