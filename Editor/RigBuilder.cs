@@ -19,8 +19,8 @@ namespace SA.Editor
         const int MaxRateFactor = 4;
         const float MiddleRotationTolerance = 0.05f;
         const float MiddlePositionTolerance = 5e-4f;
-        const float ModelRotationTolerance = 1f;
-        const float ModelPositionTolerance = 0.01f;
+        const float ModelRetryRotationTolerance = 0.9f;
+        const float ModelRetryPositionTolerance = 0.009f;
 
         public static uint Hash(string name)
         {
@@ -68,8 +68,9 @@ namespace SA.Editor
                 var limit = Frames == 0
                     ? FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) cannot represent the frame count at {Rate:R} Hz for {Bones} bones (maximum {int.MaxValue} frames).")
                     : FormattableString.Invariant($"clip '{clip.name}' ({clip.length:R} s) exceeds the sampling memory limit at {Rate:R} Hz: {Bones} bones, {Frames} frames, {Samples} samples, estimated {(decimal)Samples * BytesPerSample} bytes requested, {MaxBytes} bytes allowed.");
-                var retry = initialRate < Rate ? FormattableString.Invariant($" Adaptive sampling started at {initialRate:R} Hz.") : "";
-                return limit + retry + " Lower Sample Rate on Rig Authoring or split the clip.";
+                if (initialRate < Rate)
+                    return limit + FormattableString.Invariant($" Adaptive sampling started at {initialRate:R} Hz. Set Sample Rate on Rig Authoring to {initialRate:R} Hz to bake at that rate, or split the clip.");
+                return limit + " Lower Sample Rate on Rig Authoring or split the clip.";
             }
         }
 
@@ -237,7 +238,7 @@ namespace SA.Editor
             var hasher = new xxHash3.StreamingState(false);
             Feed(ref hasher, "SA.Clip.11");
             if (adaptive)
-                Feed(ref hasher, "Adaptive.2");
+                Feed(ref hasher, "Adaptive.3");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -663,8 +664,8 @@ namespace SA.Editor
                                 actualRotations[b] = math.mul(actualRotations[parent], actualRotations[b]);
                             }
                             worst = math.max(worst, math.max(
-                                RotationGap(actualRotations[b], expectedRotations[b]) / ModelRotationTolerance,
-                                math.distance(actual[b].c3, expected[b].c3) / ModelPositionTolerance));
+                                RotationGap(actualRotations[b], expectedRotations[b]) / ModelRetryRotationTolerance,
+                                math.distance(actual[b].c3, expected[b].c3) / ModelRetryPositionTolerance));
                         }
                         return worst;
                     }

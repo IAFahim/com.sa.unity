@@ -32,7 +32,7 @@ namespace SA
         public Transform MotionBone;
         public List<AvatarMask> Masks = new List<AvatarMask>();
         public List<Transform> ExtraBones = new List<Transform>();
-        [Tooltip("Baked samples per second. 0 uses each clip's own rate, doubled up to 4x for a clip whose playback between samples would otherwise miss Unity's by more than 0.05 deg or 0.5 mm.")]
+        [Tooltip("Baked samples per second. 0 starts at the clip's own rate and can double it up to 4x. Retries trigger above 0.05 deg or 0.5 mm of local error at midpoints, or above 0.9 deg or 9 mm of rig-space error at quarter points and midpoints. The rig-space target is 1 deg / 1 cm.")]
         public float SampleRate;
         public Engine Engine = Engine.Gpu;
         public AnimationClip Autoplay;
