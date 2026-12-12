@@ -212,6 +212,56 @@ namespace SA.Tests
         }
 
         [Test]
+        public void LongClipBudgetDiagnosticDistinguishesAnAdaptiveRetryFromTheFirstAttempt()
+        {
+            var root = Node("Root", null, Vector3.zero, Quaternion.identity);
+            var skeleton = new List<Transform>();
+            for (var i = 0; i < 138; i++)
+                skeleton.Add(Node("Bone" + i, root, Vector3.zero, Quaternion.identity));
+            var clip = new AnimationClip { name = "Long clip with a short rise", frameRate = 30f };
+            created.Add(clip);
+            clip.SetCurve("Bone0", typeof(Transform), "m_LocalPosition.x", new AnimationCurve(
+                new Keyframe(0f, 0f), new Keyframe(0.003f, 0f), new Keyframe(0.008f, 0.01f), new Keyframe(85f, 0.01f)));
+            Assert.IsTrue(RigBuilder.FitsClipBudget(clip, 30f, skeleton.Count));
+
+            var id = RigBuilder.RigId(root, skeleton);
+            var adaptive = RigBuilder.BuildClipWithBudget(root, skeleton, clip, 0f, id, RigBuilder.ClipKey(root, clip, 0f, id), out var retry);
+            var fixedRate = RigBuilder.BuildClipWithBudget(root, skeleton, clip, 60f, id, RigBuilder.ClipKey(root, clip, 60f, id), out var first);
+            var adaptiveCreated = adaptive.IsCreated;
+            var fixedCreated = fixedRate.IsCreated;
+            if (adaptiveCreated)
+                adaptive.Dispose();
+            if (fixedCreated)
+                fixedRate.Dispose();
+            Assert.IsFalse(adaptiveCreated || fixedCreated);
+            Assert.IsFalse(retry.Fits || first.Fits);
+            Assert.AreEqual(60f, retry.Rate);
+            Assert.AreEqual(first.Rate, retry.Rate);
+            Assert.AreEqual(5101, retry.Frames);
+            Assert.AreEqual(first.Samples, retry.Samples);
+            StringAssert.Contains("270312192 bytes requested, 268435456 bytes allowed", retry.Rejection(clip));
+            StringAssert.Contains("270312192 bytes requested, 268435456 bytes allowed", first.Rejection(clip));
+            StringAssert.Contains("Adaptive sampling started at 30 Hz", retry.Rejection(clip));
+            StringAssert.Contains("Set Sample Rate on Rig Authoring to 30 Hz to bake at that rate, or split the clip.", retry.Rejection(clip));
+            StringAssert.DoesNotContain("Lower Sample Rate", retry.Rejection(clip));
+            StringAssert.DoesNotContain("Adaptive sampling", first.Rejection(clip));
+            StringAssert.Contains("Lower Sample Rate on Rig Authoring or split the clip.", first.Rejection(clip));
+        }
+
+        [Test]
+        public void SampleRateTooltipDescribesTheAdaptiveProbes()
+        {
+            var rig = Node("Root", null, Vector3.zero, Quaternion.identity).gameObject.AddComponent<RigAuthoring>();
+            using var serialized = new SerializedObject(rig);
+            using var property = serialized.FindProperty(nameof(RigAuthoring.SampleRate));
+            var tooltip = property.tooltip;
+            StringAssert.Contains("0 starts at the clip's own rate and can double it up to 4x", tooltip);
+            StringAssert.Contains("0.05 deg or 0.5 mm of local error at midpoints", tooltip);
+            StringAssert.Contains("0.9 deg or 9 mm of rig-space error at quarter points and midpoints", tooltip);
+            StringAssert.Contains("1 deg / 1 cm", tooltip);
+        }
+
+        [Test]
         public void AdaptiveBakeCanAcceptNativeRateWhenTheMaximumRateWouldExceedTheBudget()
         {
             var root = Node("Root", null, Vector3.zero, Quaternion.identity);
@@ -266,13 +316,14 @@ namespace SA.Tests
             Assert.Less(adaptiveGap, fixedGap * 0.01f);
         }
 
-        [Test]
-        public void AdaptiveBakeKeepsAnOffAxisTipWithinToleranceAtQuarterPoints()
+        [TestCase(1.5f, 0.02f, 0.022f)]
+        [TestCase(0.68f, 0.009f, 0.01f)]
+        public void AdaptiveBakeKeepsAnOffAxisTipWithinToleranceAtQuarterPoints(float tipDistance, float minimumFixedError, float maximumFixedError)
         {
             var root = Node("Root", null, Vector3.zero, Quaternion.identity);
             var hips = Node("Hips", root, Vector3.up, Quaternion.identity);
             var arm = Node("Arm", hips, Vector3.zero, Quaternion.identity);
-            var tip = Node("Tip", arm, new Vector3(1.5f, 0f, 0f), Quaternion.identity);
+            var tip = Node("Tip", arm, new Vector3(tipDistance, 0f, 0f), Quaternion.identity);
             var clip = new AnimationClip { name = "Quarter points", frameRate = 25f };
             created.Add(clip);
             clip.SetCurve("Hips/Arm", typeof(Transform), "localEulerAnglesRaw.z", new AnimationCurve(
@@ -302,7 +353,8 @@ namespace SA.Tests
             foreach (var time in new[] { 0.20f, 0.22f, 0.24f })
                 Assert.Less(Measure(ref fixedRate.Value, time).x, 0.0001f);
             foreach (var time in new[] { 0.21f, 0.23f })
-                Assert.Greater(Measure(ref fixedRate.Value, time).x, 0.02f);
+                Assert.That(Measure(ref fixedRate.Value, time).x, Is.GreaterThan(minimumFixedError).And.LessThan(maximumFixedError));
+            Assert.Greater(adaptive.Value.FrameCount, fixedRate.Value.FrameCount);
 
             var maximum = float2.zero;
             for (var tick = 80; tick <= 96; tick++)
