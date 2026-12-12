@@ -177,13 +177,15 @@ namespace SA.Tests
         [Test]
         public void LongClipRejectionReportsTheAttemptAndTheExactSamplingBudget()
         {
-            var methods = typeof(RigBuilder).GetMethods(System.Reflection.BindingFlags.Static |
-                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-            var compatible = System.Array.FindAll(methods, m => m.Name == "BuildClip" && m.GetParameters().Length >= 6);
-            Assert.AreEqual(1, compatible.Length, "Showcase must find one BuildClip entry point.");
-            var parameters = compatible[0].GetParameters();
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath("Packages/com.sa.unity");
+            Assert.IsNotNull(package);
+            var source = File.ReadAllText(Path.Combine(package.resolvedPath, "Editor", "RigBuilder.cs"));
+            var entryPoints = Regex.Matches(source, @"\bstatic\s+BlobAssetReference<Clip>\s+BuildClip\s*\(([^)]*)\)");
+            Assert.AreEqual(1, entryPoints.Count, "Showcase must find one BuildClip entry point.");
+            var parameters = entryPoints[0].Groups[1].Value.Split(',');
+            Assert.GreaterOrEqual(parameters.Length, 6);
             for (var i = 6; i < parameters.Length; i++)
-                Assert.IsTrue(parameters[i].HasDefaultValue, parameters[i].Name);
+                StringAssert.Contains("=", parameters[i]);
 
             var root = Node("Budget rig", null, Vector3.zero, Quaternion.identity);
             var skeleton = new List<Transform>();
