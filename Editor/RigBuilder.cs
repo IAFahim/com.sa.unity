@@ -606,6 +606,9 @@ namespace SA.Editor
                 else
                     Array.Copy(poses, referencePose, boneCount);
 
+                var samples = builder.Allocate(ref target.Samples, poses.Length);
+                for (var i = 0; i < poses.Length; i++)
+                    samples[i] = poses[i];
                 var tangents = builder.Allocate(ref target.Tangents, poses.Length);
                 var perFrame = step > 0f ? frameSeconds / step : 0f;
                 for (var i = 0; i + boneCount < poses.Length; i++)
@@ -627,14 +630,14 @@ namespace SA.Editor
                     var expectedRotations = new quaternion[boneCount];
                     var actualRotations = new quaternion[boneCount];
 
-                    float Score(int start, float fraction, BonePose[] referencePoses, int referenceStart, bool midpoint)
+                    float Score(BlobBuilderArray<BoneTangent> slopes, int start, float fraction, BonePose[] referencePoses, int referenceStart, bool midpoint)
                     {
                         var worst = 0f;
                         for (var b = 0; b < boneCount; b++)
                         {
                             var index = start + b;
                             ref var reference = ref referencePoses[referenceStart + b];
-                            var played = PoseAlgebra.Hermite(poses[index], poses[index + boneCount], tangents[index], fraction);
+                            var played = PoseAlgebra.Hermite(poses[index], poses[index + boneCount], slopes[index], fraction);
                             if (midpoint && !cuts[b])
                                 worst = math.max(worst, PoseGap(played, reference, MiddleRotationTolerance, MiddlePositionTolerance));
                             if (modelCuts[b])
@@ -669,14 +672,14 @@ namespace SA.Editor
                             cuts[b] = Cut(poses[index], poses[next], afterHalf[index], after[index], beforeHalf[next], before[next]);
                             modelCuts[b] = cuts[b] || (parents[b] >= 0 && modelCuts[parents[b]]);
                         }
-                        gap = math.max(gap, Score(start, 0.5f, middle, start, true));
+                        gap = math.max(gap, Score(tangents, start, 0.5f, middle, start, true));
                         for (var quarter = 1; quarter <= 3 && gap <= 1f; quarter += 2)
                         {
                             var fraction = quarter * 0.25f;
                             Capture(clip.length * (f + fraction) / (frames - 1), source, 0);
                             if (carriers.Length > 0)
                                 RemoveTravel(source, 0, motion, carriers, parents, origin);
-                            gap = math.max(gap, Score(start, fraction, source, 0, false));
+                            gap = math.max(gap, Score(tangents, start, fraction, source, 0, false));
                         }
                     }
                 }
@@ -685,9 +688,6 @@ namespace SA.Editor
             {
                 UnityEngine.Object.DestroyImmediate(copy);
             }
-            var samples = builder.Allocate(ref target.Samples, poses.Length);
-            for (var i = 0; i < poses.Length; i++)
-                samples[i] = poses[i];
             var reference = builder.Allocate(ref target.Reference, boneCount);
             for (var b = 0; b < boneCount; b++)
                 reference[b] = referencePose[b];
