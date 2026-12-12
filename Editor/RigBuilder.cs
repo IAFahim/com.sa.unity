@@ -19,6 +19,8 @@ namespace SA.Editor
         const int MaxRateFactor = 4;
         const float MiddleRotationTolerance = 0.05f;
         const float MiddlePositionTolerance = 5e-4f;
+        const float ModelRotationTolerance = 1f;
+        const float ModelPositionTolerance = 0.01f;
 
         public static uint Hash(string name)
         {
@@ -223,12 +225,12 @@ namespace SA.Editor
 
         public static unsafe Hash128 ClipKey(Transform root, AnimationClip clip, float sampleRate, Hash128 rigId, bool inPlace = false, Transform motionBone = null, bool footIK = false)
         {
-            var adaptive = sampleRate == 0f;
+            var adaptive = !(sampleRate > 0f && float.IsFinite(sampleRate));
             sampleRate = ResolveSampleRate(clip, sampleRate);
             var hasher = new xxHash3.StreamingState(false);
             Feed(ref hasher, "SA.Clip.11");
             if (adaptive)
-                Feed(ref hasher, "Adaptive");
+                Feed(ref hasher, "Adaptive.2");
             hasher.Update(&rigId, sizeof(Hash128));
             hasher.Update(&sampleRate, sizeof(float));
             var frames = clip != null ? FrameCount(clip, sampleRate) : 0;
@@ -555,9 +557,9 @@ namespace SA.Editor
                 for (var b = 0; b < boneCount; b++)
                     parents[b] = skeleton.IndexOf(skeleton[b].parent);
                 var carriers = inPlace && motion >= 0 ? TravelCarriers(poses, frames, boneCount, motion, parents) : Array.Empty<int>();
+                var origin = carriers.Length > 0 ? ModelPosition(poses, 0, motion, parents) : float3.zero;
                 if (carriers.Length > 0)
                 {
-                    var origin = ModelPosition(poses, 0, motion, parents);
                     for (var f = 0; f < frames; f++)
                     {
                         RemoveTravel(poses, f * boneCount, motion, carriers, parents, origin);
@@ -603,6 +605,81 @@ namespace SA.Editor
                 }
                 else
                     Array.Copy(poses, referencePose, boneCount);
+
+                var tangents = builder.Allocate(ref target.Tangents, poses.Length);
+                var perFrame = step > 0f ? frameSeconds / step : 0f;
+                for (var i = 0; i + boneCount < poses.Length; i++)
+                {
+                    tangents[i] = Tangent(poses[i], poses[i + boneCount], afterHalf[i], after[i], beforeHalf[i + boneCount], before[i + boneCount], perFrame);
+                    if (curveOut[i] is float4 slopeOut && RotationCurves.Played(slopeOut, poses[i].Rotation, afterHalf[i].Rotation, after[i].Rotation, 1f))
+                        tangents[i].RotationOut = new half4(slopeOut * perFrame);
+                    if (curveIn[i + boneCount] is float4 slopeIn && RotationCurves.Played(slopeIn, poses[i + boneCount].Rotation, beforeHalf[i + boneCount].Rotation, before[i + boneCount].Rotation, -1f))
+                        tangents[i].RotationIn = new half4(slopeIn * perFrame);
+                }
+
+                if (middle != null && step > 0f)
+                {
+                    var cuts = new bool[boneCount];
+                    var modelCuts = new bool[boneCount];
+                    var source = new BonePose[boneCount];
+                    var expected = new float3x4[boneCount];
+                    var actual = new float3x4[boneCount];
+                    var expectedRotations = new quaternion[boneCount];
+                    var actualRotations = new quaternion[boneCount];
+
+                    float Score(int start, float fraction, BonePose[] referencePoses, int referenceStart, bool midpoint)
+                    {
+                        var worst = 0f;
+                        for (var b = 0; b < boneCount; b++)
+                        {
+                            var index = start + b;
+                            ref var reference = ref referencePoses[referenceStart + b];
+                            var played = PoseAlgebra.Hermite(poses[index], poses[index + boneCount], tangents[index], fraction);
+                            if (midpoint && !cuts[b])
+                                worst = math.max(worst, PoseGap(played, reference, MiddleRotationTolerance, MiddlePositionTolerance));
+                            if (modelCuts[b])
+                                continue;
+
+                            var parent = parents[b];
+                            expected[b] = PoseAlgebra.Affine(reference);
+                            actual[b] = PoseAlgebra.Affine(played);
+                            expectedRotations[b] = reference.Rotation;
+                            actualRotations[b] = played.Rotation;
+                            if (parent >= 0)
+                            {
+                                expected[b] = PoseAlgebra.Mul(expected[parent], expected[b]);
+                                actual[b] = PoseAlgebra.Mul(actual[parent], actual[b]);
+                                expectedRotations[b] = math.mul(expectedRotations[parent], expectedRotations[b]);
+                                actualRotations[b] = math.mul(actualRotations[parent], actualRotations[b]);
+                            }
+                            worst = math.max(worst, math.max(
+                                RotationGap(actualRotations[b], expectedRotations[b]) / ModelRotationTolerance,
+                                math.distance(actual[b].c3, expected[b].c3) / ModelPositionTolerance));
+                        }
+                        return worst;
+                    }
+
+                    for (var f = 0; f < frames - 1 && gap <= 1f; f++)
+                    {
+                        var start = f * boneCount;
+                        for (var b = 0; b < boneCount; b++)
+                        {
+                            var index = start + b;
+                            var next = index + boneCount;
+                            cuts[b] = Cut(poses[index], poses[next], afterHalf[index], after[index], beforeHalf[next], before[next]);
+                            modelCuts[b] = cuts[b] || (parents[b] >= 0 && modelCuts[parents[b]]);
+                        }
+                        gap = math.max(gap, Score(start, 0.5f, middle, start, true));
+                        for (var quarter = 1; quarter <= 3 && gap <= 1f; quarter += 2)
+                        {
+                            var fraction = quarter * 0.25f;
+                            Capture(clip.length * (f + fraction) / (frames - 1), source, 0);
+                            if (carriers.Length > 0)
+                                RemoveTravel(source, 0, motion, carriers, parents, origin);
+                            gap = math.max(gap, Score(start, fraction, source, 0, false));
+                        }
+                    }
+                }
             }
             finally
             {
@@ -611,30 +688,20 @@ namespace SA.Editor
             var samples = builder.Allocate(ref target.Samples, poses.Length);
             for (var i = 0; i < poses.Length; i++)
                 samples[i] = poses[i];
-            var tangents = builder.Allocate(ref target.Tangents, poses.Length);
-            var perFrame = step > 0f ? frameSeconds / step : 0f;
-            for (var i = 0; i + boneCount < poses.Length; i++)
-            {
-                tangents[i] = Tangent(poses[i], poses[i + boneCount], afterHalf[i], after[i], beforeHalf[i + boneCount], before[i + boneCount], perFrame);
-                if (curveOut[i] is float4 slopeOut && RotationCurves.Played(slopeOut, poses[i].Rotation, afterHalf[i].Rotation, after[i].Rotation, 1f))
-                    tangents[i].RotationOut = new half4(slopeOut * perFrame);
-                if (curveIn[i + boneCount] is float4 slopeIn && RotationCurves.Played(slopeIn, poses[i + boneCount].Rotation, beforeHalf[i + boneCount].Rotation, before[i + boneCount].Rotation, -1f))
-                    tangents[i].RotationIn = new half4(slopeIn * perFrame);
-            }
             var reference = builder.Allocate(ref target.Reference, boneCount);
             for (var b = 0; b < boneCount; b++)
                 reference[b] = referencePose[b];
-            if (middle != null && step > 0f)
-                for (var i = 0; i + boneCount < poses.Length; i++)
-                {
-                    if (Cut(poses[i], poses[i + boneCount], afterHalf[i], after[i], beforeHalf[i + boneCount], before[i + boneCount]))
-                        continue;
-                    var played = PoseAlgebra.Hermite(poses[i], poses[i + boneCount], tangents[i], 0.5f);
-                    var relative = math.mul(math.conjugate(played.Rotation), middle[i].Rotation).value;
-                    var degrees = math.degrees(2f * math.atan2(math.length(relative.xyz), math.abs(relative.w)));
-                    gap = math.max(gap, math.max(degrees / MiddleRotationTolerance, math.distance(played.Position, middle[i].Position) / MiddlePositionTolerance));
-                }
             return builder.CreateBlobAssetReference<Clip>(Allocator.Persistent);
+        }
+
+        static float PoseGap(in BonePose played, in BonePose reference, float rotationTolerance, float positionTolerance) =>
+            math.max(RotationGap(played.Rotation, reference.Rotation) / rotationTolerance,
+                math.distance(played.Position, reference.Position) / positionTolerance);
+
+        static float RotationGap(quaternion played, quaternion reference)
+        {
+            var relative = math.mul(math.conjugate(played), reference).value;
+            return math.degrees(2f * math.atan2(math.length(relative.xyz), math.abs(relative.w)));
         }
 
         public static BoneTangent Tangent(in BonePose a, in BonePose b, in BonePose afterHalfA, in BonePose afterA, in BonePose beforeHalfB, in BonePose beforeB, float perFrame)
