@@ -28,6 +28,17 @@ In **Shared Family Authoring**, **Bones** defaults to **Entities**. Select **Pos
 
 Call `SharedFamilyControl.SetCulled(entityManager, rig, true)` to advance a shared-family rig's clip clock while holding its last pose and skin. Call it with `false` to evaluate the current clip time on the next animation update. Culling applies to shared-family rigs in both bone modes. Shape rigs keep evaluating while their Shape component is active.
 
+Other rigs
+----------
+
+Call `RigControl.SetCulled(entityManager, rig, true)` to keep a CPU or GPU rig's clips advancing while its pose and skin palette stay frozen. `RigControl.IsCulled` reports the flag, and `SetCulled(..., false)` evaluates the current clip time on the next animation update. Three differences from shared-family culling:
+
+- A skin culled before its first palette was written draws unskinned, in bind pose. Shared-family rigs hold their rest palette instead.
+- A transition that was blending when the rig was culled stays frozen and resumes from the same point when the rig is unculled.
+- Transition requests made while culled wait and start on uncull.
+
+`RigControl.EnableGpuSkinning` adds the GPU pose slot to a rig from ECS code, without going through the authoring setup.
+
 Use
 ---
 
@@ -107,6 +118,6 @@ Limits
 
 The optional `com.sa.unity.ik` package supplies head look-at and two-bone target constraints. Reactions adds ground-aware foot planting and hit-flinch playback on a separate upper-body layer.
 
-No extracted gameplay root motion, animation events, blend shapes, generic cross-skeleton retargeting, attachments to GPU rigs or animation culling. In-place baking removes horizontal travel while preserving vertical movement; it does not move the gameplay entity.
+No extracted gameplay root motion, animation events, blend shapes, generic cross-skeleton retargeting or attachments to GPU rigs. In-place baking removes horizontal travel while preserving vertical movement; it does not move the gameplay entity.
 Meshes need `baseVertex` 0 and at most 4 influences per vertex are kept.
-GPU rigs are one compute thread per character; see `Documentation~/benchmark.md` for measured cost.
+GPU rigs are one 64-thread group per character. Rigs of up to 64 bones evaluate one bone per thread with the pose and matrices in shared memory; larger rigs stride the 64 threads across their bones. See `Documentation~/benchmark.md` for measured cost.

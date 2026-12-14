@@ -14,6 +14,6 @@ Machine: Intel Core i9-14900K, Mesa Intel Graphics (RPL-S), OpenGLCore, Linux.
 
 Target: 50,000 characters at 2 ms CPU and 2 ms GPU. **Not met.**
 
-Cause of the GPU cost: `EvaluatePose` runs one thread per character and walks 49 bones sequentially, so the iGPU is poorly occupied. Next step: one thread per bone, with the hierarchy product done in a second pass. The CPU cost is dominated by the layout and fill passes over every rig and skin each frame; skipping unchanged rigs would reduce it.
+Cause of the v0.2 GPU cost: `EvaluatePose` ran one thread per character and walked 49 bones sequentially, so the iGPU was poorly occupied. Since 0.4.2 each character is one 64-thread group: rigs of up to 64 bones evaluate one bone per thread with the pose and matrices in shared memory, and larger rigs use `EvaluatePoseLarge`, which strides the 64 threads across the bones. The table above predates that change and has not been re-measured. The CPU cost is dominated by the layout and fill passes over every rig and skin each frame; skipping unchanged rigs would reduce it.
 
 Rendering cost is not measured. Play mode in the Editor ran at about 1 frame per second regardless of SA's cost because the unfocused Editor loop was throttled (profiler: all time inside `EditorLoop`). The Crowd sample's `Benchmark` component records frame statistics for a focused Editor or a player build.
