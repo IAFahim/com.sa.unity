@@ -24,7 +24,7 @@
   "samples": [
     {
       "displayName": "Showcase and Crowd",
-      "description": "Scripted blends, masked additive layers, CPU head look and a spawnable crowd. Needs URP.",
+      "description": "Scripted blends, masked additive layers, CPU head look and a spawnable crowd. Tools/SA/Build Showcase and Crowd makes the scene from the Humanoid Clips mannequin. Needs URP and com.humanoid.clips.",
       "path": "Samples~/Showcase"
     }
   ],
