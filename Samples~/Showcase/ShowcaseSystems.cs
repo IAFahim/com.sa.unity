@@ -13,14 +13,13 @@ public partial struct ShowcaseSystem : ISystem
         state.Dependency = new ScriptJob { Time = (float)SystemAPI.Time.ElapsedTime }.ScheduleParallel(state.Dependency);
 
     [BurstCompile]
-    [WithAll(typeof(ShowcaseActor))]
     [WithNone(typeof(CrowdMember))]
     partial struct ScriptJob : IJobEntity
     {
         public float Time;
 
-        void Execute(in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, ref DynamicBuffer<ClipState> states) =>
-            ShowcaseScript.Apply(clips, masks, ref states, Time % ShowcaseScript.CycleSeconds);
+        void Execute(in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in ShowcaseActor actor, ref DynamicBuffer<ClipState> states) =>
+            ShowcaseScript.Apply(clips, masks, actor, ref states, Time % ShowcaseScript.CycleSeconds);
     }
 }
 
