@@ -12,6 +12,9 @@
     "burst"
   ],
   "license": "MIT",
+  "documentationUrl": "https://github.com/IAFahim/com.sa.unity/blob/main/README.md",
+  "changelogUrl": "https://github.com/IAFahim/com.sa.unity/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/IAFahim/com.sa.unity/blob/main/LICENSE.md",
   "author": {
     "name": "SA"
   },
