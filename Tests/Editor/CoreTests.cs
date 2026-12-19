@@ -417,5 +417,19 @@ namespace SA.Tests
             Assert.IsTrue(ClipId.None.Is(Names.ClipAt(rig.Clips, 9)));
             Assert.AreEqual(Names.Hash("Run"), Names.Hash("Run"));
         }
+
+        [Test]
+        public void NamesNeverReturnAClipIdOutsideTheIdRange()
+        {
+            var clips = new ClipAsset[ushort.MaxValue + 2];
+            for (var i = 0; i < clips.Length; i++)
+                clips[i] = new ClipAsset { Value = rig.Clips[0].Value, NameHash = 1u };
+            clips[clips.Length - 1].NameHash = 2u;
+            Assert.IsTrue(ClipId.None.Is(Names.Clip(clips, 2u)));
+            clips[ushort.MaxValue].NameHash = 3u;
+            Assert.IsTrue(ClipId.None.Is(Names.Clip(clips, 3u)));
+            clips[ushort.MaxValue - 1].NameHash = 4u;
+            Assert.AreEqual(ushort.MaxValue - 1, Names.Clip(clips, 4u).Index);
+        }
     }
 }
