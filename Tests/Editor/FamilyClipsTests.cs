@@ -389,6 +389,42 @@ namespace SA.Tests
         }
 
         [Test]
+        public void SharedShapeUsesTheAvatarEvenWhenTheSceneArmIsPosed()
+        {
+            var root = MixamoRig(out var bones, armature: true);
+            Avatar avatar = null;
+            try
+            {
+                var body = root.transform.Find("Body");
+                body.SetParent(bones["Hips"].parent, false);
+                body.localScale = Vector3.one;
+                avatar = BuildAvatar(root);
+                Assert.IsTrue(avatar.isValid && avatar.isHuman);
+                root.AddComponent<Animator>().avatar = avatar;
+                var rig = root.AddComponent<RigAuthoring>();
+                var family = root.AddComponent<SharedFamilyAuthoring>();
+                family.Rig = rig;
+                Assert.IsTrue(ShapeRigContext.Describe(rig, family, out var names, out var before, out var expected, out var problem), problem);
+                var arm = bones["RightArm"];
+                var index = Array.IndexOf(names, arm.name);
+                Assert.Greater(index, 0);
+                arm.Rotate(Vector3.forward, 30f, Space.World);
+                arm.localPosition += Vector3.right * 0.05f;
+                Assert.IsTrue(ShapeRigContext.Describe(rig, family, out _, out var posed, out var actual, out problem), problem);
+                Assert.AreEqual(expected, actual, "Posing the scene must not change a Humanoid family's target.");
+                Assert.AreEqual(before[index].Rotation, posed[index].Rotation);
+                Assert.AreEqual(before[index].Position, posed[index].Position);
+                Assert.IsTrue(ShapeRigContext.Describe(rig, null, out _, out _, out var scene, out problem), problem);
+                Assert.AreNotEqual(actual, scene, "Without shared playback, Shape reads the scene's own rest pose.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+                if (avatar != null) UnityEngine.Object.DestroyImmediate(avatar);
+            }
+        }
+
+        [Test]
         public void SyntheticAvatarPathMapsAndCalibratesFromTPose()
         {
             var rig = MixamoRig(out var lookup);

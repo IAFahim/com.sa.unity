@@ -41,6 +41,11 @@ namespace SA.Shape.Unity.Editor
                 return;
             }
             DependsOn(authoring.Definition.Source);
+            foreach (var animator in rig.GetComponentsInChildren<Animator>(true))
+            {
+                DependsOn(animator);
+                DependsOn(animator.avatar);
+            }
             if (!ShapeRigContext.Describe(rig, family, out var boneNames, out var calibration, out var target, out var contextError))
             {
                 Debug.LogError("SA: shape '" + authoring.name + "': " + contextError + " Fix the rig, then rebake.", authoring);

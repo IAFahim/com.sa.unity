@@ -26,6 +26,8 @@ Shared-family rigs
 
 In **Shared Family Authoring**, **Bones** defaults to **Entities**. Select **PoseOnly** for rigs whose bones are only used for skinning. Select **Entities** for Shape, foot planting, pose features, or rigid renderers attached to bones. Both settings expose the evaluated pose through `SharedFamilyPose`.
 
+Shape and shared playback use the same Avatar calibration for a Humanoid target. If a definition created from a posed skeleton reports a different target rig ID, regenerate the definition against the calibrated family, then rebake the SubScene. Existing definitions are never rewritten on import.
+
 Call `SharedFamilyControl.SetCulled(entityManager, rig, true)` to advance a shared-family rig's clip clock while holding its last pose and skin. Call it with `false` to evaluate the current clip time on the next animation update. Culling applies to shared-family rigs in both bone modes. Shape rigs keep evaluating while their Shape component is active.
 
 Other rigs
