@@ -4,6 +4,7 @@ using Unity.Collections;
 using Unity.Core;
 using Unity.Entities;
 using Unity.Mathematics;
+using Unity.Rendering;
 using Unity.Transforms;
 
 namespace SA.Tests
@@ -381,7 +382,12 @@ namespace SA.Tests
         {
             using var rig = TestRigs.Build();
             using var world = new World("SA.Transition.GpuOrder");
-            DefaultWorldInitialization.AddSystemsToRootLevelSystemGroups(world, new[] { typeof(AnimationSystemGroup), typeof(PlaybackSystem), typeof(GpuTransitionSystem) });
+            DefaultWorldInitialization.AddSystemsToRootLevelSystemGroups(world, new[]
+            {
+                typeof(AnimationSystemGroup), typeof(PlaybackSystem), typeof(TransformSystemGroup),
+                typeof(GpuTransitionSystem), typeof(SkinningSystem),
+                typeof(StructuralChangePresentationSystemGroup), typeof(UpdatePresentationSystemGroup), typeof(EntitiesGraphicsSystem)
+            });
             var simulation = world.GetExistingSystemManaged<SimulationSystemGroup>();
             var presentation = world.GetExistingSystemManaged<PresentationSystemGroup>();
             var manager = world.EntityManager;
