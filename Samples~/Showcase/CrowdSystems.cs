@@ -19,7 +19,6 @@ public partial struct CrowdSpawnSystem : ISystem
         var manager = state.EntityManager;
         var instances = manager.Instantiate(crowd.Prefab, crowd.Count, Allocator.Temp);
         manager.AddComponent<CrowdMember>(instances);
-        manager.AddComponent<ShowcaseActor>(instances);
         var side = (int)math.ceil(math.sqrt(crowd.Count));
         for (var i = 0; i < instances.Length; i++)
         {
@@ -46,10 +45,10 @@ public partial struct CrowdWaveSystem : ISystem
     {
         public float Time;
 
-        void Execute(in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, ref DynamicBuffer<ClipState> states, in LocalTransform transform)
+        void Execute(in DynamicBuffer<ClipAsset> clips, in DynamicBuffer<MaskAsset> masks, in ShowcaseActor actor, ref DynamicBuffer<ClipState> states, in LocalTransform transform)
         {
             var cycle = Time / ShowcaseScript.CycleSeconds - (transform.Position.x + transform.Position.z) * 0.02f;
-            ShowcaseScript.Apply(clips, masks, ref states, math.frac(cycle) * ShowcaseScript.CycleSeconds);
+            ShowcaseScript.Apply(clips, masks, actor, ref states, math.frac(cycle) * ShowcaseScript.CycleSeconds);
         }
     }
 }
