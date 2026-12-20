@@ -235,6 +235,35 @@ namespace SA.Tests
 
         [TestCase(false)]
         [TestCase(true)]
+        public void ALeafSkinHolderJoinsTheSkeletonOnlyWhenRequiredAsABone(bool usedAsBone)
+        {
+            var root = new GameObject("Rig");
+            try
+            {
+                var joint = new GameObject("Joint").transform;
+                joint.SetParent(root.transform, false);
+                var socket = new GameObject("Socket").transform;
+                socket.SetParent(joint, false);
+                var holder = new GameObject("Skin").transform;
+                holder.SetParent(joint, false);
+                holder.localScale = new Vector3(1f, 0.8f, 1.2f);
+                var skin = holder.gameObject.AddComponent<SkinAuthoring>();
+                skin.Bones = new[] { usedAsBone ? holder : joint };
+                var errors = new List<string>();
+
+                var skeleton = RigBuilder.Skeleton(root.transform, Array.Empty<AnimationClip>(), new[] { skin }, errors);
+
+                Assert.IsEmpty(errors);
+                CollectionAssert.AreEqual(usedAsBone ? new[] { joint, holder, socket } : new[] { joint, socket }, skeleton);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void ManualOverrideSkinKeepsItsRigRelativePlacementWhenABakedParentIsStripped(bool intermediateParent)
         {
             using var world = new World("SA.PoseOnly.ManualOverride");

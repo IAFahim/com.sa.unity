@@ -533,6 +533,15 @@ namespace SA.Tests
                 for (var i = 0; i < clip.Samples.Length; i += 2)
                     clip.Samples[i].Scale = new float3(1f, 2f, 1f);
                 clip.Reference[0].Scale = new float3(1f, 2f, 1f);
+                foreach (var asset in rig.Clips)
+                {
+                    ref var animated = ref asset.Value.Value;
+                    for (var i = 1; i < animated.Tangents.Length; i += 2)
+                    {
+                        animated.Tangents[i].ScaleIn = default;
+                        animated.Tangents[i].ScaleOut = default;
+                    }
+                }
             }
             var skinBuilder = new BlobBuilder(Allocator.Temp);
             ref var skinRoot = ref skinBuilder.ConstructRoot<SkinBlob>();
@@ -633,7 +642,8 @@ namespace SA.Tests
             bones.Add(new BoneEntity { Value = root });
             bones.Add(new BoneEntity { Value = child });
             var channels = new bool[2];
-            RigBaker.RecordScaleChannels(ref rig.Clips[1].Value.Value, channels);
+            foreach (var asset in rig.Clips)
+                RigBaker.RecordScaleChannels(ref asset.Value.Value, channels);
             Assert.IsTrue(channels[0]);
             Assert.IsFalse(channels[1]);
             var baked = manager.AddBuffer<BakedBone>(entity);
