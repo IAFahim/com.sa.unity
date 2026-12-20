@@ -1,3 +1,8 @@
+Unreleased
+----------
+
+- Showcase and Crowd sample: **Tools/SA/Build Showcase and Crowd** builds a playable scene from the Humanoid Clips mannequin and clips (needs `com.humanoid.clips` and URP): a CPU hero with head look in front of a 100-character GPU crowd. Showcase Actor Authoring now holds the clips it plays (Idle, Walk, Run, Sprint, Gesture) and an optional gesture mask as Inspector references instead of hard-coded Robot Kyle clip names that the package never shipped; an empty slot is left out of the blend, and the gesture defaults to the rig's own Upper Body mask. The Crowd prefab must carry Showcase Actor Authoring; the Crowd baker logs an error naming it otherwise.
+
 0.4.2
 -----
 
