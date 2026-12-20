@@ -1,22 +1,26 @@
-using System;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Jobs;
 using SA;
 using SA.Animation;
 using SA.Motion.Numerics;
 
 namespace SA.Shape.Unity
 {
-    [UpdateInGroup(typeof(FixedStepSimulationSystemGroup))]
-    [global::Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
-    public partial class ShapePhysicalSyncSystem : SystemBase
+    public struct ShapePhysicalSyncDiagnostics
     {
-        public static string LastDiagnostic { get; private set; } = string.Empty;
-        public static int LastRebuilt { get; private set; }
-        public static int LastRefused { get; private set; }
-        public static int LastStale { get; private set; }
+        public FixedString512Bytes Diagnostic { get; internal set; }
+        public int Rebuilt { get; internal set; }
+        public int Refused { get; internal set; }
+        public int Stale { get; internal set; }
+    }
 
-        const int MaxBones = 128;
+    [UpdateInGroup(typeof(FixedStepSimulationSystemGroup))]
+    public partial struct ShapePhysicalSyncSystem : ISystem, ISystemStartStop
+    {
+        internal const int MaxBones = 128;
 
         EntityQuery physicalQuery;
         NativeArray<int> parents;
@@ -25,126 +29,209 @@ namespace SA.Shape.Unity
         NativeArray<float> previous;
         NativeArray<ShapePhysicalBody> nextBodies;
         NativeArray<ShapePhysicalJoint> nextJoints;
+        NativeReference<ShapePhysicalSyncDiagnostics> diagnostics;
+        JobHandle pending;
 
-        protected override void OnCreate()
+        public static string LastDiagnostic => GetDiagnostics(World.DefaultGameObjectInjectionWorld).Diagnostic.ToString();
+        public static int LastRebuilt => GetDiagnostics(World.DefaultGameObjectInjectionWorld).Rebuilt;
+        public static int LastRefused => GetDiagnostics(World.DefaultGameObjectInjectionWorld).Refused;
+        public static int LastStale => GetDiagnostics(World.DefaultGameObjectInjectionWorld).Stale;
+
+        public static ShapePhysicalSyncDiagnostics GetDiagnostics(World world)
         {
-            physicalQuery = GetEntityQuery(
-                ComponentType.ReadOnly<ShapeDriven>(),
-                ComponentType.ReadWrite<ShapePhysical>(),
-                ComponentType.ReadOnly<ShapeState>(),
-                ComponentType.ReadWrite<ShapeChannelState>(),
-                ComponentType.ReadOnly<ShapeSkinDeformation>(),
-                ComponentType.ReadOnly<ShapePhysicalRest>(),
-                ComponentType.ReadWrite<ShapePhysicalBody>(),
-                ComponentType.ReadWrite<ShapePhysicalJoint>(),
-                ComponentType.ReadOnly<ShapeContactState>(),
-                ComponentType.ReadOnly<Rig>());
+            if (world == null || !world.IsCreated)
+                return default;
+            var handle = world.Unmanaged.GetExistingUnmanagedSystem<ShapePhysicalSyncSystem>();
+            if (handle == SystemHandle.Null)
+                return default;
+            ref var system = ref world.Unmanaged.GetUnsafeSystemRef<ShapePhysicalSyncSystem>(handle);
+            system.pending.Complete();
+            return system.diagnostics.Value;
+        }
+
+        public void OnCreate(ref SystemState state)
+        {
+            physicalQuery = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<ShapeDriven, ShapeState, ShapeSkinDeformation, ShapePhysicalRest, ShapeContactState, Rig>()
+                .WithAllRW<ShapePhysical>().WithAllRW<ShapeChannelState>()
+                .WithAllRW<ShapePhysicalBody>().WithAllRW<ShapePhysicalJoint>()
+                .Build(ref state);
+            state.RequireForUpdate(physicalQuery);
+
             parents = new NativeArray<int>(MaxBones, Allocator.Persistent);
             restSnapshot = new NativeArray<ShapePhysicalRest>(MaxBones, Allocator.Persistent);
             affines = new NativeArray<Affine>(MaxBones, Allocator.Persistent);
             previous = new NativeArray<float>(MaxBones, Allocator.Persistent);
             nextBodies = new NativeArray<ShapePhysicalBody>(MaxBones, Allocator.Persistent);
             nextJoints = new NativeArray<ShapePhysicalJoint>(MaxBones, Allocator.Persistent);
+            diagnostics = new NativeReference<ShapePhysicalSyncDiagnostics>(Allocator.Persistent);
         }
 
-        protected override void OnDestroy()
+        public void OnDestroy(ref SystemState state)
         {
+            pending.Complete();
             parents.Dispose();
             restSnapshot.Dispose();
             affines.Dispose();
             previous.Dispose();
             nextBodies.Dispose();
             nextJoints.Dispose();
+            diagnostics.Dispose();
         }
 
-        protected override void OnUpdate()
+        public void OnStartRunning(ref SystemState state)
         {
-            LastRebuilt = 0;
-            LastRefused = 0;
-            LastStale = 0;
-            using var entities = physicalQuery.ToEntityArray(Allocator.Temp);
-            foreach (var entity in entities)
-                SyncEntity(entity);
         }
 
-        void SyncEntity(Entity entity)
+        public void OnStopRunning(ref SystemState state)
         {
-            var physical = EntityManager.GetComponentData<ShapePhysical>(entity);
-            var shapeState = EntityManager.GetComponentData<ShapeState>(entity);
-            var channels = EntityManager.GetBuffer<ShapeChannelState>(entity);
-            var rest = EntityManager.GetBuffer<ShapePhysicalRest>(entity);
-            var bodies = EntityManager.GetBuffer<ShapePhysicalBody>(entity);
+            pending.Complete();
+            diagnostics.Value = new ShapePhysicalSyncDiagnostics { Diagnostic = diagnostics.Value.Diagnostic };
+        }
+
+        public void OnUpdate(ref SystemState state)
+        {
+            pending = new ShapePhysicalSyncJob
+            {
+                Entities = state.GetEntityTypeHandle(),
+                Physicals = state.GetComponentLookup<ShapePhysical>(),
+                Shapes = state.GetComponentTypeHandle<ShapeState>(true),
+                Channels = state.GetBufferTypeHandle<ShapeChannelState>(),
+                Rest = state.GetBufferTypeHandle<ShapePhysicalRest>(true),
+                Bodies = state.GetBufferTypeHandle<ShapePhysicalBody>(),
+                Joints = state.GetBufferTypeHandle<ShapePhysicalJoint>(),
+                Deformations = state.GetBufferTypeHandle<ShapeSkinDeformation>(true),
+                Contacts = state.GetComponentTypeHandle<ShapeContactState>(true),
+                Rigs = state.GetComponentTypeHandle<Rig>(true),
+                Parents = parents,
+                RestSnapshot = restSnapshot,
+                Affines = affines,
+                Previous = previous,
+                NextBodies = nextBodies,
+                NextJoints = nextJoints,
+                Diagnostics = diagnostics
+            }.Schedule(physicalQuery, state.Dependency);
+            state.Dependency = pending;
+        }
+    }
+
+    [BurstCompile(FloatPrecision.High, FloatMode.Strict)]
+    internal struct ShapePhysicalSyncJob : IJobChunk
+    {
+        public EntityTypeHandle Entities;
+        public ComponentLookup<ShapePhysical> Physicals;
+        [ReadOnly] public ComponentTypeHandle<ShapeState> Shapes;
+        public BufferTypeHandle<ShapeChannelState> Channels;
+        [ReadOnly] public BufferTypeHandle<ShapePhysicalRest> Rest;
+        public BufferTypeHandle<ShapePhysicalBody> Bodies;
+        public BufferTypeHandle<ShapePhysicalJoint> Joints;
+        [ReadOnly] public BufferTypeHandle<ShapeSkinDeformation> Deformations;
+        [ReadOnly] public ComponentTypeHandle<ShapeContactState> Contacts;
+        [ReadOnly] public ComponentTypeHandle<Rig> Rigs;
+
+        public NativeArray<int> Parents;
+        public NativeArray<ShapePhysicalRest> RestSnapshot;
+        public NativeArray<Affine> Affines;
+        public NativeArray<float> Previous;
+        public NativeArray<ShapePhysicalBody> NextBodies;
+        public NativeArray<ShapePhysicalJoint> NextJoints;
+        public NativeReference<ShapePhysicalSyncDiagnostics> Diagnostics;
+
+        public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+        {
+            var diagnostics = Diagnostics.Value;
+            if (unfilteredChunkIndex == 0)
+                diagnostics = new ShapePhysicalSyncDiagnostics { Diagnostic = diagnostics.Diagnostic };
+            var entities = chunk.GetNativeArray(Entities);
+            var shapes = chunk.GetNativeArray(ref Shapes);
+            var channels = chunk.GetBufferAccessor(ref Channels);
+            var rest = chunk.GetBufferAccessor(ref Rest);
+            var bodies = chunk.GetBufferAccessor(ref Bodies);
+            var joints = chunk.GetBufferAccessor(ref Joints);
+            var deformations = chunk.GetBufferAccessor(ref Deformations);
+            var contacts = chunk.GetNativeArray(ref Contacts);
+            var rigs = chunk.GetNativeArray(ref Rigs);
+            var matching = new ChunkEntityEnumerator(useEnabledMask, chunkEnabledMask, chunk.Count);
+            while (matching.NextEntityIndex(out var index))
+            {
+                var entity = entities[index];
+                var physical = Physicals[entity];
+                if (SyncEntity(ref physical, shapes[index], channels[index], rest[index], bodies[index], joints[index],
+                    deformations[index], contacts[index], rigs[index], ref diagnostics))
+                    Physicals[entity] = physical;
+            }
+            Diagnostics.Value = diagnostics;
+        }
+
+        bool SyncEntity(ref ShapePhysical physical, in ShapeState shapeState, DynamicBuffer<ShapeChannelState> channels,
+            DynamicBuffer<ShapePhysicalRest> rest, DynamicBuffer<ShapePhysicalBody> bodies, DynamicBuffer<ShapePhysicalJoint> joints,
+            DynamicBuffer<ShapeSkinDeformation> deformations, in ShapeContactState contact, in Rig rigReference,
+            ref ShapePhysicalSyncDiagnostics diagnostics)
+        {
             var boneCount = rest.Length;
             if (boneCount == 0)
-                return;
+                return false;
             if (physical.LivePhysical != 0)
             {
                 var dirty = bodies.Length != boneCount || shapeState.Revision != physical.AppliedRevision || ShapePhysicalSync.HasPendingChange(channels);
                 if (!dirty)
-                    return;
+                    return false;
                 ShapePhysicalSync.RevertRequests(channels);
                 physical.PendingRebuild = 0;
                 if (bodies.Length != boneCount)
                     physical.Diagnostic = ShapePhysicalSync.LivePhysicalUnbuilt;
                 else
                     physical.Diagnostic = ShapePhysicalSync.LivePhysicalRefusal;
-                EntityManager.SetComponentData(entity, physical);
-                LastDiagnostic = physical.Diagnostic.ToString();
-                LastRefused++;
-                return;
+                diagnostics.Diagnostic = physical.Diagnostic;
+                diagnostics.Refused++;
+                return true;
             }
-            var deformations = EntityManager.GetBuffer<ShapeSkinDeformation>(entity);
-            var joints = EntityManager.GetBuffer<ShapePhysicalJoint>(entity);
-            var contact = EntityManager.GetComponentData<ShapeContactState>(entity);
             if (bodies.Length == boneCount && joints.Length == boneCount && physical.PendingRebuild == 0)
             {
                 if (shapeState.Revision != physical.AppliedRevision)
                 {
-                    physical.Diagnostic = ShapePhysicalSync.StaleSnapshot(physical.AppliedRevision, shapeState.Revision);
-                    EntityManager.SetComponentData(entity, physical);
-                    LastDiagnostic = physical.Diagnostic.ToString();
-                    LastStale++;
-                    return;
+                    physical.Diagnostic = ShapePhysicalSync.StaleSnapshotText(physical.AppliedRevision, shapeState.Revision);
+                    diagnostics.Diagnostic = physical.Diagnostic;
+                    diagnostics.Stale++;
+                    return true;
                 }
                 if (physical.Diagnostic.Length > 0)
                 {
                     physical.Diagnostic = default;
-                    EntityManager.SetComponentData(entity, physical);
+                    return true;
                 }
-                return;
+                return false;
             }
             if (deformations.Length != boneCount || contact.Revision != shapeState.Revision)
             {
-                physical.Diagnostic = ShapePhysicalSync.WaitingForGeometry(shapeState.Revision);
-                EntityManager.SetComponentData(entity, physical);
-                LastDiagnostic = physical.Diagnostic.ToString();
-                return;
+                physical.Diagnostic = ShapePhysicalSync.WaitingForGeometryText(shapeState.Revision);
+                diagnostics.Diagnostic = physical.Diagnostic;
+                return true;
             }
-            var rigReference = EntityManager.GetComponentData<Rig>(entity);
-            ref var rig = ref rigReference.Value.Value;
-            if (rig.Bones.Length != boneCount || boneCount > MaxBones)
+            if (!rigReference.Value.IsCreated || rigReference.Value.Value.Bones.Length != boneCount ||
+                boneCount > ShapePhysicalSyncSystem.MaxBones)
             {
                 physical.PendingRebuild = 0;
-                physical.Diagnostic = ShapePhysicalSync.RebuildFailed(AnimationError.InvalidTable);
-                EntityManager.SetComponentData(entity, physical);
-                LastDiagnostic = physical.Diagnostic.ToString();
-                return;
+                physical.Diagnostic = ShapePhysicalSync.RebuildFailedText(AnimationError.InvalidTable);
+                diagnostics.Diagnostic = physical.Diagnostic;
+                return true;
             }
-            var range = parents.GetSubArray(0, boneCount);
+            ref var rig = ref rigReference.Value.Value;
+            var range = Parents.GetSubArray(0, boneCount);
             for (var b = 0; b < boneCount; b++)
                 range[b] = rig.Bones[b].Parent;
-            var restRange = restSnapshot.GetSubArray(0, boneCount);
+            var restRange = RestSnapshot.GetSubArray(0, boneCount);
             for (var b = 0; b < boneCount; b++)
                 restRange[b] = rest[b];
-            var affineRange = affines.GetSubArray(0, boneCount);
+            var affineRange = Affines.GetSubArray(0, boneCount);
             for (var b = 0; b < boneCount; b++)
                 affineRange[b] = deformations[b].Value;
-            var massRange = previous.GetSubArray(0, boneCount);
+            var massRange = Previous.GetSubArray(0, boneCount);
             var hasPrevious = bodies.Length == boneCount;
             for (var b = 0; b < boneCount; b++)
                 massRange[b] = hasPrevious ? bodies[b].Mass : 0f;
-            var bodyRange = nextBodies.GetSubArray(0, boneCount);
-            var jointRange = nextJoints.GetSubArray(0, boneCount);
+            var bodyRange = NextBodies.GetSubArray(0, boneCount);
+            var jointRange = NextJoints.GetSubArray(0, boneCount);
             var error = ShapePhysicalSync.RefitRig(
                 range.AsSpan(),
                 restRange.AsSpan(),
@@ -156,10 +243,9 @@ namespace SA.Shape.Unity
             if (error != AnimationError.None)
             {
                 physical.PendingRebuild = 0;
-                physical.Diagnostic = ShapePhysicalSync.RebuildFailed(error);
-                EntityManager.SetComponentData(entity, physical);
-                LastDiagnostic = physical.Diagnostic.ToString();
-                return;
+                physical.Diagnostic = ShapePhysicalSync.RebuildFailedText(error);
+                diagnostics.Diagnostic = physical.Diagnostic;
+                return true;
             }
             if (bodies.Length != boneCount)
                 bodies.ResizeUninitialized(boneCount);
@@ -167,15 +253,14 @@ namespace SA.Shape.Unity
                 joints.ResizeUninitialized(boneCount);
             for (var b = 0; b < boneCount; b++)
             {
-                bodies[b] = nextBodies[b];
-                joints[b] = nextJoints[b];
+                bodies[b] = NextBodies[b];
+                joints[b] = NextJoints[b];
             }
             physical.AppliedRevision = shapeState.Revision;
             physical.PendingRebuild = 0;
             physical.Diagnostic = default;
-            EntityManager.SetComponentData(entity, physical);
-            LastRebuilt++;
+            diagnostics.Rebuilt++;
+            return true;
         }
-
     }
 }

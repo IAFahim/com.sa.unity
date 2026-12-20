@@ -226,7 +226,20 @@ namespace SA.Tests
 
         static void StepFixed(World world)
         {
-            world.GetOrCreateSystemManaged<ShapePhysicalSyncSystem>().Update();
+            world.GetOrCreateSystem<ShapePhysicalSyncSystem>().Update(world.Unmanaged);
+        }
+
+        static Entity UnbuiltRig(World world, byte livePhysical, ulong revision)
+        {
+            var manager = world.EntityManager;
+            var rig = manager.CreateEntity(typeof(ShapeDriven), typeof(ShapeState), typeof(ShapePhysical),
+                typeof(ShapeChannelState), typeof(ShapePhysicalRest), typeof(ShapePhysicalBody), typeof(ShapePhysicalJoint),
+                typeof(ShapeSkinDeformation), typeof(ShapeContactState), typeof(Rig));
+            manager.SetComponentData(rig, new ShapePhysical { LivePhysical = livePhysical, PendingRebuild = 1 });
+            manager.SetComponentData(rig, new ShapeState { Revision = revision });
+            manager.GetBuffer<ShapeChannelState>(rig).Add(new ShapeChannelState { Requested = 1 });
+            manager.GetBuffer<ShapePhysicalRest>(rig).Add(new ShapePhysicalRest { RestRadius = 1 });
+            return rig;
         }
 
         static void RequestRebuild(World world, Entity rig)
@@ -281,7 +294,7 @@ namespace SA.Tests
                 Assert.AreEqual(revision, manager.GetComponentData<ShapeContactState>(rig).Revision);
                 RequestRebuild(world, rig);
                 StepFixed(world);
-                Assert.AreEqual(1, ShapePhysicalSyncSystem.LastRebuilt);
+                Assert.AreEqual(1, ShapePhysicalSyncSystem.GetDiagnostics(world).Rebuilt);
                 var physical = manager.GetComponentData<ShapePhysical>(rig);
                 Assert.AreEqual(revision, physical.AppliedRevision);
                 Assert.AreEqual(0, physical.Diagnostic.Length);
@@ -406,20 +419,20 @@ namespace SA.Tests
                 }
                 RequestRebuild(world, rig);
                 StepFixed(world);
-                Assert.AreEqual(2, ShapePhysicalSyncSystem.LastRebuilt);
+                Assert.AreEqual(2, ShapePhysicalSyncSystem.GetDiagnostics(world).Rebuilt);
                 var applied = world.EntityManager.GetComponentData<ShapePhysical>(rig).AppliedRevision;
                 GoLive(world, rig);
                 var channels = world.EntityManager.GetBuffer<ShapeChannelState>(rig);
                 channels[0] = new ShapeChannelState { Id = 7u, Requested = 1f, Value = channels[0].Value, Velocity = channels[0].Velocity };
                 StepFixed(world);
-                Assert.AreEqual(1, ShapePhysicalSyncSystem.LastRefused);
+                Assert.AreEqual(1, ShapePhysicalSyncSystem.GetDiagnostics(world).Refused);
                 for (var step = 0; step < 3; step++)
                 {
                     elapsed += 1.0 / 60.0;
                     StepWorld(world, elapsed);
                 }
                 StepFixed(world);
-                Assert.AreEqual(0, ShapePhysicalSyncSystem.LastRefused);
+                Assert.AreEqual(0, ShapePhysicalSyncSystem.GetDiagnostics(world).Refused);
                 var manager = world.EntityManager;
                 Assert.AreEqual(applied, manager.GetComponentData<ShapeState>(rig).Revision);
                 var afterChannels = manager.GetBuffer<ShapeChannelState>(rig);
@@ -475,7 +488,7 @@ namespace SA.Tests
                 }
                 RequestRebuild(world, rig);
                 StepFixed(world);
-                Assert.AreEqual(1, ShapePhysicalSyncSystem.LastRebuilt);
+                Assert.AreEqual(1, ShapePhysicalSyncSystem.GetDiagnostics(world).Rebuilt);
                 var manager = world.EntityManager;
                 var bodies = manager.GetBuffer<ShapePhysicalBody>(rig);
                 var kept = new float[BoneCount];
@@ -485,7 +498,7 @@ namespace SA.Tests
                 deformations[2] = new ShapeSkinDeformation { Value = default };
                 RequestRebuild(world, rig);
                 StepFixed(world);
-                Assert.AreEqual(0, ShapePhysicalSyncSystem.LastRebuilt);
+                Assert.AreEqual(0, ShapePhysicalSyncSystem.GetDiagnostics(world).Rebuilt);
                 var after = manager.GetBuffer<ShapePhysicalBody>(rig);
                 for (var b = 0; b < BoneCount; b++)
                     Assert.AreEqual(kept[b], after[b].Mass, 0f, "previous mass lost on bone " + b);
@@ -532,7 +545,7 @@ namespace SA.Tests
                 }
                 RequestRebuild(world, rig);
                 StepFixed(world);
-                Assert.AreEqual(1, ShapePhysicalSyncSystem.LastRebuilt);
+                Assert.AreEqual(1, ShapePhysicalSyncSystem.GetDiagnostics(world).Rebuilt);
                 var applied = world.EntityManager.GetComponentData<ShapePhysical>(rig).AppliedRevision;
                 var channels = world.EntityManager.GetBuffer<ShapeChannelState>(rig);
                 channels[0] = new ShapeChannelState { Id = 7u, Requested = 0.5f, Value = channels[0].Value, Velocity = channels[0].Velocity };
@@ -542,8 +555,8 @@ namespace SA.Tests
                     StepWorld(world, elapsed);
                 }
                 StepFixed(world);
-                Assert.AreEqual(1, ShapePhysicalSyncSystem.LastStale);
-                Assert.AreEqual(0, ShapePhysicalSyncSystem.LastRebuilt);
+                Assert.AreEqual(1, ShapePhysicalSyncSystem.GetDiagnostics(world).Stale);
+                Assert.AreEqual(0, ShapePhysicalSyncSystem.GetDiagnostics(world).Rebuilt);
                 var manager = world.EntityManager;
                 var diagnostic = manager.GetComponentData<ShapePhysical>(rig).Diagnostic.ToString();
                 Assert.IsTrue(diagnostic.Contains("Request a rebuild"), "unexpected diagnostic: " + diagnostic);
@@ -561,6 +574,38 @@ namespace SA.Tests
                 if (shapeBlob.IsCreated)
                     shapeBlob.Dispose();
             }
+        }
+
+        [Test]
+        public void PhysicalSyncDiagnosticsStayWithTheirWorld()
+        {
+            using var live = new World("SA.ShapePhysical.Live");
+            using var kinematic = new World("SA.ShapePhysical.Waiting");
+            var liveRig = UnbuiltRig(live, 1, 0);
+            var otherLiveRig = UnbuiltRig(live, 1, 0);
+            live.EntityManager.AddComponent<LocalTransform>(otherLiveRig);
+            var kinematicRig = UnbuiltRig(kinematic, 0, ulong.MaxValue);
+            StepFixed(live);
+            StepFixed(kinematic);
+
+            var liveStatus = ShapePhysicalSyncSystem.GetDiagnostics(live);
+            Assert.AreEqual(2, liveStatus.Refused);
+            Assert.AreEqual(ShapePhysicalSync.LivePhysicalUnbuilt, liveStatus.Diagnostic.ToString());
+            Assert.AreEqual(0, live.EntityManager.GetBuffer<ShapeChannelState>(liveRig)[0].Requested);
+            Assert.AreEqual(0, live.EntityManager.GetComponentData<ShapePhysical>(liveRig).PendingRebuild);
+
+            var kinematicStatus = ShapePhysicalSyncSystem.GetDiagnostics(kinematic);
+            Assert.AreEqual(0, kinematicStatus.Refused);
+            Assert.AreEqual(0, kinematicStatus.Rebuilt);
+            Assert.AreEqual("SA: physical rebuild waits for shape revision 18446744073709551615 geometry and contacts.",
+                kinematicStatus.Diagnostic.ToString());
+            Assert.AreEqual(1, kinematic.EntityManager.GetComponentData<ShapePhysical>(kinematicRig).PendingRebuild);
+
+            live.EntityManager.DestroyEntity(liveRig);
+            live.EntityManager.DestroyEntity(otherLiveRig);
+            StepFixed(live);
+            Assert.AreEqual(0, ShapePhysicalSyncSystem.GetDiagnostics(live).Refused);
+            Assert.AreEqual(kinematicStatus.Diagnostic, ShapePhysicalSyncSystem.GetDiagnostics(kinematic).Diagnostic);
         }
 
         [Test]

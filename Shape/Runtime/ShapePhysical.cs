@@ -84,17 +84,55 @@ namespace SA.Shape.Unity
 
         public static string RebuildFailed(AnimationError error)
         {
-            return "SA: physical rebuild failed (" + error + "). Kept the previous colliders, anchors and mass.";
+            return RebuildFailure(new FixedString64Bytes(error.ToString())).ToString();
         }
 
         public static string StaleSnapshot(ulong applied, ulong current)
         {
-            return "SA: shape revision " + current + " is not in the physical snapshot (" + applied + "). Request a rebuild to move colliders, anchors and mass.";
+            return StaleSnapshotText(applied, current).ToString();
         }
 
         public static string WaitingForGeometry(ulong revision)
         {
-            return "SA: physical rebuild waits for shape revision " + revision + " geometry and contacts.";
+            return WaitingForGeometryText(revision).ToString();
+        }
+
+        internal static FixedString512Bytes RebuildFailedText(AnimationError error)
+        {
+            FixedString64Bytes name = default;
+            if (error == AnimationError.InvalidTable)
+                name = nameof(AnimationError.InvalidTable);
+            else if (error == AnimationError.UnsupportedScale)
+                name = nameof(AnimationError.UnsupportedScale);
+            else
+                name.Append((uint)error);
+            return RebuildFailure(name);
+        }
+
+        static FixedString512Bytes RebuildFailure(in FixedString64Bytes name)
+        {
+            FixedString512Bytes text = "SA: physical rebuild failed (";
+            text.Append(name);
+            text.Append((FixedString64Bytes)"). Kept the previous colliders, anchors and mass.");
+            return text;
+        }
+
+        internal static FixedString512Bytes StaleSnapshotText(ulong applied, ulong current)
+        {
+            FixedString512Bytes text = "SA: shape revision ";
+            text.Append(current);
+            text.Append((FixedString64Bytes)" is not in the physical snapshot (");
+            text.Append(applied);
+            text.Append((FixedString128Bytes)"). Request a rebuild to move colliders, anchors and mass.");
+            return text;
+        }
+
+        internal static FixedString512Bytes WaitingForGeometryText(ulong revision)
+        {
+            FixedString512Bytes text = "SA: physical rebuild waits for shape revision ";
+            text.Append(revision);
+            text.Append((FixedString64Bytes)" geometry and contacts.");
+            return text;
         }
 
         public static bool HasPendingChange(DynamicBuffer<ShapeChannelState> channels)
