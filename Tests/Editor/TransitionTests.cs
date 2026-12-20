@@ -151,21 +151,22 @@ namespace SA.Tests
 
         static (Entity Owner, Entity Child) CpuRig(EntityManager manager, TestRig rig, bool inertial)
         {
-            var root = manager.CreateEntity(typeof(LocalTransform), typeof(PoseDriven));
-            var child = manager.CreateEntity(typeof(LocalTransform), typeof(PoseDriven));
+            var boneEntities = new Entity[rig.Value.Bones.Length];
+            for (var b = 0; b < boneEntities.Length; b++)
+                boneEntities[b] = manager.CreateEntity(typeof(LocalTransform), typeof(PoseDriven));
             var owner = manager.CreateEntity(typeof(Rig), typeof(TimeScale), typeof(ClipState), typeof(CpuEngine), typeof(BoneEntity));
             rig.Attach(manager, owner);
             manager.SetComponentData(owner, new Rig { Value = rig.Skeleton });
             manager.SetComponentData(owner, new TimeScale { Value = 1f });
             var bones = manager.GetBuffer<BoneEntity>(owner);
-            bones.Add(new BoneEntity { Value = root });
-            bones.Add(new BoneEntity { Value = child });
+            foreach (var bone in boneEntities)
+                bones.Add(new BoneEntity { Value = bone });
             if (inertial)
             {
                 manager.AddBuffer<TransitionIntent>(owner);
-                manager.AddBuffer<BoneTransition>(owner).Resize(2, NativeArrayOptions.ClearMemory);
+                manager.AddBuffer<BoneTransition>(owner).Resize(boneEntities.Length, NativeArrayOptions.ClearMemory);
             }
-            return (owner, child);
+            return (owner, boneEntities[1]);
         }
 
         static Entity GpuRig(EntityManager manager, TestRig rig)
@@ -174,7 +175,7 @@ namespace SA.Tests
             rig.Attach(manager, owner);
             manager.SetComponentData(owner, new Rig { Value = rig.Skeleton });
             manager.SetComponentData(owner, new TimeScale { Value = 1f });
-            manager.AddBuffer<GpuBoneTransition>(owner).Resize(2, NativeArrayOptions.ClearMemory);
+            manager.AddBuffer<GpuBoneTransition>(owner).Resize(rig.Value.Bones.Length, NativeArrayOptions.ClearMemory);
             return owner;
         }
 
@@ -260,15 +261,15 @@ namespace SA.Tests
             Assert.Less(math.distance(Read(manager.GetComponentData<LocalTransform>(child)).Position, new float3(0.1f, 0f, 0f)), 1e-5f, "the blend finished on the destination");
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void GpuTransitionsMatchTheCpuPathFrameByFrame(bool lever)
+        [TestCase(false, 2)]
+        [TestCase(true, 2)]
+        [TestCase(false, 257)]
+        public void GpuTransitionsMatchTheCpuPathFrameByFrame(bool lever, int boneCount)
         {
-            using var rig = lever ? TestRigs.Lever() : TestRigs.Build();
+            using var rig = lever ? TestRigs.Lever() : TestRigs.Build(boneCount: boneCount);
             using var world = new World("SA.Transition.Gpu");
             var manager = world.EntityManager;
-            var (cpu, child) = CpuRig(manager, rig, true);
-            var root = manager.GetBuffer<BoneEntity>(cpu)[0].Value;
+            var (cpu, _) = CpuRig(manager, rig, true);
             var gpu = GpuRig(manager, rig);
             var playback = world.GetOrCreateSystem<PlaybackSystem>();
             var cpuPose = world.GetOrCreateSystem<CpuPoseSystem>();
@@ -287,11 +288,12 @@ namespace SA.Tests
                 frames++;
                 if ((manager.GetComponentData<RecentFrames>(gpu).Offsets & RecentFrames.Added) != 0)
                     smoothed++;
-                var bones = new[] { root, child };
+                var bones = manager.GetBuffer<BoneEntity>(cpu, true);
+                var drawn = GpuOutputs(manager, rig, gpu);
                 for (var b = 0; b < bones.Length; b++)
                 {
-                    var expected = Read(manager.GetComponentData<LocalTransform>(bones[b]));
-                    var actual = GpuOutput(manager, rig, gpu, b);
+                    var expected = Read(manager.GetComponentData<LocalTransform>(bones[b].Value));
+                    var actual = drawn[b];
                     Assert.Less(TestRigs.Distance(expected, actual), 1e-4f, $"frame {frames} bone {b}: cpu {Show(expected)} gpu {Show(actual)}");
                 }
             }
@@ -334,6 +336,44 @@ namespace SA.Tests
                 Tick();
             Assert.Greater(smoothed, 20, "the switches were smoothed");
             Assert.AreEqual(0, manager.GetComponentData<RecentFrames>(gpu).Offsets & RecentFrames.Added, "every blend finished");
+        }
+
+        [Test]
+        public void AnimationSystemsRunOnlyWhenTheirQueriesMatch()
+        {
+            using var rig = TestRigs.Build();
+            using var world = new World("SA.Transition.QueryGate");
+            var manager = world.EntityManager;
+            var motion = world.GetOrCreateSystem<MotionSystem>();
+            var playback = world.GetOrCreateSystem<PlaybackSystem>();
+            var cpuPose = world.GetOrCreateSystem<CpuPoseSystem>();
+            var gpuTransition = world.GetOrCreateSystem<GpuTransitionSystem>();
+
+            bool Runs(SystemHandle system) => world.Unmanaged.ResolveSystemStateRef(system).ShouldRunSystem();
+
+            Assert.IsFalse(Runs(motion));
+            Assert.IsFalse(Runs(playback));
+            Assert.IsFalse(Runs(cpuPose));
+            Assert.IsFalse(Runs(gpuTransition));
+
+            var gpu = GpuRig(manager, rig);
+            Assert.IsTrue(Runs(playback));
+            Assert.IsTrue(Runs(gpuTransition));
+            Assert.IsFalse(Runs(cpuPose));
+            Assert.IsFalse(Runs(motion));
+
+            var (cpu, _) = CpuRig(manager, rig, false);
+            manager.AddComponent<MotionDriver>(cpu);
+            Assert.IsTrue(Runs(cpuPose));
+            Assert.IsTrue(Runs(motion));
+
+            manager.DestroyEntity(gpu);
+            Assert.IsFalse(Runs(gpuTransition));
+            Assert.IsTrue(Runs(playback));
+            manager.DestroyEntity(cpu);
+            Assert.IsFalse(Runs(playback));
+            Assert.IsFalse(Runs(cpuPose));
+            Assert.IsFalse(Runs(motion));
         }
 
         [Test]

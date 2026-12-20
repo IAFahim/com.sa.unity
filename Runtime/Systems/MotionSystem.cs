@@ -238,6 +238,7 @@ namespace SA
 
     [UpdateInGroup(typeof(AnimationSystemGroup), OrderFirst = true)]
     [UpdateBefore(typeof(PlaybackSystem))]
+    [RequireMatchingQueriesForUpdate]
     public partial struct MotionSystem : ISystem
     {
         [BurstCompile]
