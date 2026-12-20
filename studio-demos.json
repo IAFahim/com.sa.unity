@@ -1,0 +1,41 @@
+{
+  "demos": [
+    {
+      "sample": "Showcase and Crowd",
+      "scene": "Showcase",
+      "shows": "A lead character performs in front of a crowd.",
+      "changes": "One motion sequence starts at different times across the crowd, creating a wave.",
+      "tryIt": "Change Count and Spacing on Crowd in the SubScene. Play again to compare the formation.",
+      "media": [
+        {
+          "kind": "video",
+          "url": "https://github.com/IAFahim/com.sa.unity/releases/download/media/showcase-v2.jpg",
+          "title": "Watch",
+          "seconds": 6,
+          "captions": [
+            {
+              "start": 0,
+              "end": 2,
+              "text": "The lead character starts to walk."
+            },
+            {
+              "start": 2,
+              "end": 4.75,
+              "text": "Watch the staggered steps across the rows."
+            },
+            {
+              "start": 4.75,
+              "end": 6,
+              "text": "Walking blends into running as speed increases."
+            }
+          ]
+        },
+        {
+          "kind": "image",
+          "url": "https://github.com/IAFahim/com.sa.unity/releases/download/media/showcase-v2.png",
+          "title": "Still"
+        }
+      ]
+    }
+  ]
+}
