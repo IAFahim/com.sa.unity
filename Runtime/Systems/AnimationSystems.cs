@@ -15,6 +15,7 @@ namespace SA
     public partial class AnimationSystemGroup : ComponentSystemGroup { }
 
     [UpdateInGroup(typeof(AnimationSystemGroup), OrderFirst = true)]
+    [RequireMatchingQueriesForUpdate]
     public partial struct PlaybackSystem : ISystem
     {
         [BurstCompile]
@@ -51,8 +52,18 @@ namespace SA
         }
     }
 
+    static class TransitionScratch
+    {
+        const int MaxStackFrames = 256;
+
+        public static NativeArray<float3x3> AllocateFallback(int frameCount) => frameCount > MaxStackFrames
+            ? new NativeArray<float3x3>(frameCount, Allocator.Temp, NativeArrayOptions.UninitializedMemory)
+            : default;
+    }
+
     [UpdateInGroup(typeof(AnimationSystemGroup))]
     [UpdateAfter(typeof(PlaybackSystem))]
+    [RequireMatchingQueriesForUpdate]
     public partial struct CpuPoseSystem : ISystem
     {
         NativeHashMap<Entity, Entity> owners;
@@ -163,8 +174,12 @@ namespace SA
                 var tracking = beginning;
                 for (var b = 0; !tracking && b < count; b++)
                     tracking = Inertial.Blending(transitions[b]);
-                var drawn = new NativeArray<float3x3>(tracking ? count : 0, Allocator.Temp);
-                var outgoing = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
+                var drawnCount = tracking ? count : 0;
+                var frameCount = drawnCount + (beginning ? count : 0);
+                using var fallback = TransitionScratch.AllocateFallback(frameCount);
+                Span<float3x3> scratch = fallback.IsCreated ? fallback.AsSpan() : stackalloc float3x3[frameCount];
+                var drawn = scratch.Slice(0, drawnCount);
+                var outgoing = scratch.Slice(drawnCount);
                 for (var b = 0; b < count; b++)
                 {
                     var parent = blob.Bones[b].Parent;
@@ -201,6 +216,7 @@ namespace SA
 
     [UpdateInGroup(typeof(PresentationSystemGroup))]
     [UpdateBefore(typeof(SkinningSystem))]
+    [RequireMatchingQueriesForUpdate]
     public partial struct GpuTransitionSystem : ISystem
     {
         [BurstCompile]
@@ -245,8 +261,12 @@ namespace SA
                         if (frames.Count > 1)
                             LayerOrder.Of(before, beforeOrder);
                     }
-                    var latestLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
-                    var beforeLinear = new NativeArray<float3x3>(beginning ? count : 0, Allocator.Temp);
+                    var frameBones = beginning ? count : 0;
+                    var frameCount = frameBones * 2;
+                    using var fallback = TransitionScratch.AllocateFallback(frameCount);
+                    Span<float3x3> scratch = fallback.IsCreated ? fallback.AsSpan() : stackalloc float3x3[frameCount];
+                    var latestLinear = scratch.Slice(0, frameBones);
+                    var beforeLinear = scratch.Slice(frameBones);
                     for (var b = 0; b < count; b++)
                     {
                         ref var bone = ref transitions.ElementAt(b);

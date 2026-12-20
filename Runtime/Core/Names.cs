@@ -14,7 +14,7 @@ namespace SA
 
         public static ClipId Clip(ReadOnlySpan<ClipAsset> clips, uint nameHash)
         {
-            for (var i = 0; i < clips.Length; i++)
+            for (var i = 0; i < clips.Length && i < ushort.MaxValue; i++)
                 if (clips[i].Value.IsCreated && (clips[i].NameHash != 0 ? clips[i].NameHash : clips[i].Value.Value.NameHash) == nameHash)
                     return new ClipId((ushort)i);
             return ClipId.None;
