@@ -1,0 +1,36 @@
+name: Upload reviewed preview assets
+on:
+  push:
+    branches: [codex/31-release-framing]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'IAFahim/com.sa.unity' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_REPO: IAFahim/com.sa.unity
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch and verify the reviewed media
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api /repos/IAFahim/studio/actions/artifacts/17366565755/zip > source.zip
+          echo "bdbd18d832c840c6469d259a5ab23d564b1b15b1d098760a461a611359c0d20f  source.zip" | sha256sum -c -
+          unzip -p source.zip 'previews/com.sa.unity - Showcase.jpg' > showcase-v2.jpg
+          echo "aa880eff2382889d013d60f862f5bb5d5d2cb25509ffe858f23b4d8254bfaca8  showcase-v2.jpg" | sha256sum -c -
+          unzip -p source.zip 'previews/com.sa.unity - Showcase.png' > showcase-v2.png
+          echo "6756b9981bf116ff92fd0684c4cbe51a49145b8b7e24424f5669fe4f8db47111  showcase-v2.png" | sha256sum -c -
+      - name: Add only new release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view media --json isPrerelease >/dev/null 2>&1; then
+            gh release create media --target dcb43b85a082e0f73b7228f4a01b39928387f2b2 --prerelease --latest=false --title "Studio demo media" --notes "Silent previews and stills for the Studio demo browser. This pre-release contains media only."
+          fi
+          test "$(gh release view media --json isPrerelease --jq .isPrerelease)" = true
+          gh release upload media showcase-v2.jpg showcase-v2.png
+          gh release view media --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
