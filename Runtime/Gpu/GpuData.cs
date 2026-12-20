@@ -270,6 +270,7 @@ namespace SA
         public NativeHashMap<Hash128, RigRecord> Rigs = new NativeHashMap<Hash128, RigRecord>(16, Allocator.Persistent);
         public NativeHashMap<Hash128, int3> Skins = new NativeHashMap<Hash128, int3>(16, Allocator.Persistent);
         public NativeList<GpuBone> Bones = new NativeList<GpuBone>(Allocator.Persistent);
+        public NativeList<int2> Hierarchy = new NativeList<int2>(Allocator.Persistent);
         public NativeList<BonePose> Samples = new NativeList<BonePose>(Allocator.Persistent);
         public NativeList<BoneTangent> Tangents = new NativeList<BoneTangent>(Allocator.Persistent);
         public NativeHashMap<Hash128, int> ClipSamples = new NativeHashMap<Hash128, int>(16, Allocator.Persistent);
@@ -298,7 +299,10 @@ namespace SA
             if (Rigs.ContainsKey(rig.Id))
                 return;
             var boneCount = rig.Bones.Length;
-            Rigs.Add(rig.Id, new RigRecord { BoneBase = Bones.Length });
+            int first = Bones.Length;
+            Rigs.Add(rig.Id, new RigRecord { BoneBase = first });
+            using var depths = new NativeArray<int>(boneCount + 1, Allocator.Temp);
+            var counts = depths.AsSpan();
             for (var b = 0; b < boneCount; b++)
             {
                 var rest = rig.Bones[b].Rest;
@@ -325,11 +329,25 @@ namespace SA
                     cleanParent = -1;
                     depth = 0;
                 }
+                counts[(int)depth]++;
                 Bones.Add(new GpuBone
                 {
                     Parent = cleanParent, RestPosition = rest.Position, RestRotation = rest.Rotation.value, RestScale = rest.Scale,
                     MirrorSource = mirror.Source, MirrorBefore = mirror.Before.value, MirrorAfter = mirror.After.value, Depth = depth
                 });
+            }
+            Hierarchy.ResizeUninitialized(first + boneCount);
+            int cursor = first;
+            for (var depth = 0; depth < counts.Length; depth++)
+            {
+                var count = counts[depth];
+                counts[depth] = cursor;
+                cursor += count;
+            }
+            for (var b = 0; b < boneCount; b++)
+            {
+                var bone = Bones[first + b];
+                Hierarchy[counts[(int)bone.Depth]++] = new int2(b, bone.Parent);
             }
         }
 
@@ -409,6 +427,7 @@ namespace SA
             Rigs.Dispose();
             Skins.Dispose();
             Bones.Dispose();
+            Hierarchy.Dispose();
             Samples.Dispose();
             Tangents.Dispose();
             ClipSamples.Dispose();

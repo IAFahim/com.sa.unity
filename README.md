@@ -41,6 +41,8 @@ Call `RigControl.SetCulled(entityManager, rig, true)` to keep a CPU or GPU rig's
 
 `RigControl.EnableGpuSkinning` adds the GPU pose slot to a rig from ECS code, without going through the authoring setup.
 
+For a rig that only needs a skin palette, add `CpuPaletteSampling` to sample clips and compose the skeleton in the Burst skinning job. Remove it to switch back to compute sampling. This preserves clip state and uses the same GPU skin pass in both modes. The CPU option needs no bone entities, uses a parent-first order cached per rig, and supports masks, mirroring, additive layers and inertial offsets. Rigs with `BoneEntity` or `SharedTimeline` retain their existing paths. Both paths require a compute-capable graphics device for drawing. Check performance on the target device with the same visible rigs and geometry.
+
 Use
 ---
 
