@@ -64,19 +64,22 @@ namespace SA.Tests
 
         public static BonePose Pose(float x, quaternion rotation) => new BonePose { Position = new float3(x, 1f, 0f), Rotation = rotation, Scale = 1f };
 
-        public static TestRig Build(int frames = 3, float duration = 1f, bool tangents = false, bool mirror = false)
+        public static TestRig Build(int frames = 3, float duration = 1f, bool tangents = false, bool mirror = false, int boneCount = 2)
         {
             var builder = new BlobBuilder(Allocator.Temp);
             ref var rig = ref builder.ConstructRoot<RigBlob>();
-            rig.Id = new Hash128(1, 2, 3, mirror ? 5u : 4u);
-            var bones = builder.Allocate(ref rig.Bones, 2);
+            rig.Id = new Hash128(1, 2, (uint)boneCount + 1, mirror ? 5u : 4u);
+            var bones = builder.Allocate(ref rig.Bones, boneCount);
             bones[0] = new Bone { Parent = -1, Rest = BonePose.Identity, NameHash = 1 };
-            bones[1] = new Bone { Parent = 0, Rest = Pose(0f, RestTilt), NameHash = 2 };
+            for (var b = 1; b < boneCount; b++)
+                bones[b] = new Bone { Parent = (b - 1) / 2, Rest = Pose(0f, RestTilt), NameHash = (uint)(b + 1) };
             if (mirror)
             {
-                var table = builder.Allocate(ref rig.Mirror, 2);
+                var table = builder.Allocate(ref rig.Mirror, boneCount);
                 table[0] = new BoneMirror { Source = 1, Before = quaternion.RotateY(0.3f), After = quaternion.RotateZ(-0.2f) };
                 table[1] = new BoneMirror { Source = 0, Before = quaternion.RotateX(0.4f), After = quaternion.EulerXYZ(0.1f, -0.5f, 0.25f) };
+                for (var b = 2; b < boneCount; b++)
+                    table[b] = new BoneMirror { Source = b, Before = quaternion.identity, After = quaternion.identity };
             }
             var result = new TestRig { Skeleton = builder.CreateBlobAssetReference<RigBlob>(Allocator.Persistent), Clips = new ClipAsset[2], Masks = new MaskAsset[2] };
             builder.Dispose();
@@ -89,19 +92,20 @@ namespace SA.Tests
                 clip.NameHash = (uint)(10 + c);
                 clip.Duration = duration * (c + 1);
                 clip.FrameCount = frames;
-                var samples = clipBuilder.Allocate(ref clip.Samples, frames * 2);
+                var samples = clipBuilder.Allocate(ref clip.Samples, frames * boneCount);
                 for (var f = 0; f < frames; f++)
                 {
                     var turn = math.mul(RestTilt, quaternion.RotateY(0.3f * f * (c + 1)));
-                    samples[f * 2] = new BonePose { Position = new float3(0f, 0f, f), Rotation = quaternion.RotateX(0.1f * f), Scale = 1f };
-                    samples[f * 2 + 1] = Pose(2f * f * (c + 1), turn);
+                    samples[f * boneCount] = new BonePose { Position = new float3(0f, 0f, f), Rotation = quaternion.RotateX(0.1f * f), Scale = 1f };
+                    for (var b = 1; b < boneCount; b++)
+                        samples[f * boneCount + b] = Pose(2f * f * (c + 1), turn);
                 }
                 if (tangents)
                 {
-                    var slopes = clipBuilder.Allocate(ref clip.Tangents, frames * 2);
-                    for (var i = 0; i + 2 < frames * 2; i++)
+                    var slopes = clipBuilder.Allocate(ref clip.Tangents, frames * boneCount);
+                    for (var i = 0; i + boneCount < frames * boneCount; i++)
                     {
-                        var slope = BoneTangent.Secant(samples[i], samples[i + 2]);
+                        var slope = BoneTangent.Secant(samples[i], samples[i + boneCount]);
                         slope.PositionOut = new half3(new float3(slope.PositionOut) * 1.6f + new float3(0.3f, -0.2f, 0.1f));
                         slope.PositionIn = new half3(new float3(slope.PositionIn) * 0.4f);
                         slope.RotationOut = new half4(new float4(slope.RotationOut) * 1.5f);
@@ -110,9 +114,9 @@ namespace SA.Tests
                         slopes[i] = slope;
                     }
                 }
-                var reference = clipBuilder.Allocate(ref clip.Reference, 2);
-                reference[0] = samples[0];
-                reference[1] = samples[1];
+                var reference = clipBuilder.Allocate(ref clip.Reference, boneCount);
+                for (var b = 0; b < boneCount; b++)
+                    reference[b] = samples[b];
                 result.Clips[c] = new ClipAsset { Value = clipBuilder.CreateBlobAssetReference<Clip>(Allocator.Persistent) };
             }
             AddMasks(result, 1u);
@@ -163,9 +167,10 @@ namespace SA.Tests
                 mask.Id = new Hash128((uint)(90 + m), 1, 1, salt);
                 mask.RigId = result.Value.Id;
                 mask.NameHash = m == 1 ? 99u : 0u;
-                var weights = maskBuilder.Allocate(ref mask.Weights, 2);
+                var weights = maskBuilder.Allocate(ref mask.Weights, result.Value.Bones.Length);
                 weights[0] = m == 0 ? 1f : 0f;
-                weights[1] = 1f;
+                for (var b = 1; b < weights.Length; b++)
+                    weights[b] = 1f;
                 result.Masks[m] = new MaskAsset { Value = maskBuilder.CreateBlobAssetReference<BoneMask>(Allocator.Persistent) };
             }
         }
