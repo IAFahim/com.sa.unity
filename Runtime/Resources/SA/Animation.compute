@@ -1,4 +1,5 @@
 #pragma kernel EvaluatePose
+#pragma kernel EvaluatePoseWide WIDE_RIG
 #pragma kernel EvaluatePoseLarge
 #pragma kernel Skin
 #pragma kernel CopySkinMatrices COPY_SKIN_MATRICES
@@ -76,23 +77,16 @@ uint _SkinJobCount;
 uint _DispatchWidth;
 
 groupshared GpuInstance sInstance;
-groupshared GpuMotion sMotions[16];
-groupshared CompactAffine sPoses[64];
-groupshared int sParent[64];
+#if defined(WIDE_RIG)
+#define RIG_CAPACITY 128
+#else
+#define RIG_CAPACITY 64
+#endif
+groupshared CompactAffine sPoses[RIG_CAPACITY];
+groupshared int sParent[RIG_CAPACITY];
 groupshared uint sMaxDepth;
 groupshared GpuSkinJob sSkinJob;
 groupshared GpuSkin sSkin;
-
-GpuMotion LoadMotion(uint baseMotion, uint idx)
-{
-    GpuMotion m;
-    uint localIdx = idx - baseMotion;
-    if (localIdx < 16u)
-        m = sMotions[localIdx];
-    else
-        m = _Motions[idx];
-    return m;
-}
 
 BonePose SampleMotion(GpuMotion motion, uint boneCount, uint bone)
 {
@@ -139,203 +133,138 @@ BonePose ReferenceBone(GpuMotion motion, uint boneCount, uint bone, GpuBone rig)
     return result;
 }
 
-BonePose EvaluateBoneCached(GpuInstance instance, uint bone, GpuBone rest)
+BonePose EvaluateBone(GpuInstance instance, uint bone, GpuBone rest)
 {
     BonePose pose;
     pose.Position = rest.RestPosition;
     pose.Rotation = rest.RestRotation;
     pose.Scale = rest.RestScale;
-    uint baseMotion = instance.MotionBase;
-    uint first = baseMotion;
-    uint end = baseMotion + instance.MotionCount;
-    uint boneCount = instance.BoneCount;
-    while (first < end)
+    uint cursor = instance.MotionBase;
+    uint end = cursor + instance.MotionCount;
+    while (cursor < end)
     {
-        uint layer = LoadMotion(baseMotion, first).Layer;
-        uint afterLayer = first + 1u;
-        while (afterLayer < end)
-        {
-            if (LoadMotion(baseMotion, afterLayer).Layer != layer)
-                break;
-            afterLayer++;
-        }
-        float3 position = 0;
-        float4 rotation = 0;
-        float3 scale = 0;
-        float total = 0;
-        uint i;
-        uint anchorIndex = afterLayer;
+        uint layer = _Motions[cursor].Layer;
+        uint start = cursor;
+        uint anchor = start;
         float largest = 0;
-        bool hasAdditive = false;
-        uint layerCount = afterLayer - first;
-        bool useCache = layerCount <= 8u;
-        float wCache[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-        for (i = first; i < afterLayer; i++)
+        while (cursor < end)
         {
-            GpuMotion motion = LoadMotion(baseMotion, i);
-            if (motion.Mode == 1u)
-            {
-                if (useCache)
-                {
-                    float weight = motion.Weight * _Masks[motion.MaskBase + bone];
-                    wCache[i - first] = weight;
-                    if (weight > 0)
-                        hasAdditive = true;
-                }
-                else if (motion.Weight > 0)
-                {
-                    hasAdditive = true;
-                }
-                continue;
-            }
-            if (motion.Mode != 0u)
-                continue;
-            float weight = motion.Weight * _Masks[motion.MaskBase + bone];
-            if (useCache)
-                wCache[i - first] = weight;
+            GpuMotion m = _Motions[cursor];
+            if (m.Layer != layer || m.Mode != 0u)
+                break;
+            float weight = m.Weight * _Masks[m.MaskBase + bone];
             if (weight > largest)
             {
                 largest = weight;
-                anchorIndex = i;
+                anchor = cursor;
             }
+            cursor++;
         }
-        if (anchorIndex < afterLayer)
+        if (largest > 0)
         {
-            BonePose anchor = SampleBone(LoadMotion(baseMotion, anchorIndex), boneCount, bone, rest);
-            for (i = first; i < afterLayer; i++)
+            BonePose reference = SampleBone(_Motions[anchor], instance.BoneCount, bone, rest);
+            if (cursor - start == 1u)
+                pose = LerpPose(pose, reference, min(largest, 1.0));
+            else
             {
-                GpuMotion motion = LoadMotion(baseMotion, i);
-                if (motion.Mode != 0u)
-                    continue;
-                float weight = useCache ? wCache[i - first] : (motion.Weight * _Masks[motion.MaskBase + bone]);
-                if (!(weight > 0))
-                    continue;
-                BonePose sample = anchor;
-                if (i != anchorIndex)
-                    sample = SampleBone(motion, boneCount, bone, rest);
-                position += weight * sample.Position;
-                rotation += weight * AlignRotation(sample.Rotation, anchor.Rotation);
-                scale += weight * sample.Scale;
-                total += weight;
-            }
-            if (total > 0)
-            {
+                float3 position = 0;
+                float4 rotation = 0;
+                float3 scale = 0;
+                float total = 0;
+                for (uint i = start; i < cursor; i++)
+                {
+                    GpuMotion motion = _Motions[i];
+                    float w = motion.Weight * _Masks[motion.MaskBase + bone];
+                    if (!(w > 0))
+                        continue;
+                    BonePose sample = reference;
+                    if (i != anchor)
+                        sample = SampleBone(motion, instance.BoneCount, bone, rest);
+                    position += w * sample.Position;
+                    rotation += w * AlignRotation(sample.Rotation, reference.Rotation);
+                    scale += w * sample.Scale;
+                    total += w;
+                }
                 BonePose mean;
                 mean.Position = position / total;
                 mean.Rotation = NormalizeRotation(rotation);
                 mean.Scale = scale / total;
-                pose = LerpPose(pose, mean, min(1.0, total));
+                pose = LerpPose(pose, mean, min(total, 1.0));
             }
         }
-        if (hasAdditive)
+        while (cursor < end)
         {
-            for (i = first; i < afterLayer; i++)
-            {
-                GpuMotion motion = LoadMotion(baseMotion, i);
-                if (motion.Mode != 1u)
-                    continue;
-                float weight = useCache ? wCache[i - first] : (motion.Weight * _Masks[motion.MaskBase + bone]);
-                if (weight <= 0)
-                    continue;
-                pose = AccumulatePose(pose, DeltaPose(SampleBone(motion, boneCount, bone, rest), ReferenceBone(motion, boneCount, bone, rest)), weight);
-            }
+            GpuMotion add = _Motions[cursor];
+            if (add.Layer != layer)
+                break;
+            cursor++;
+            if (add.Mode != 1u)
+                continue;
+            float weight = add.Weight * _Masks[add.MaskBase + bone];
+            if (weight > 0)
+                pose = AccumulatePose(pose, DeltaPose(SampleBone(add, instance.BoneCount, bone, rest),
+                    ReferenceBone(add, instance.BoneCount, bone, rest)), weight);
         }
-        first = afterLayer;
     }
     return pose;
 }
 
-void EvaluateSmallRig(GpuInstance instance, uint tid)
+void EvaluateSharedRig(GpuInstance instance, uint tid)
 {
-    uint boneCount = instance.BoneCount;
-    GpuBone gb = (GpuBone)0;
-    int cleanParent = -1;
-    float3 shift = float3(0.0, 0.0, 0.0);
-    if (tid < boneCount)
+    uint count = instance.BoneCount;
+    for (uint b = tid; b < count; b += 64u)
     {
-        gb = _Bones[instance.BoneBase + tid];
-        cleanParent = (gb.Parent >= 0 && (uint)gb.Parent < boneCount) ? gb.Parent : -1;
-        BonePose pose = EvaluateBoneCached(instance, tid, gb);
-        if (tid < instance.OffsetCount)
+        GpuBone bone = _Bones[instance.BoneBase + b];
+        BonePose pose = EvaluateBone(instance, b, bone);
+        if (b < instance.OffsetCount)
         {
-            BonePose offset = _Offsets[instance.OffsetBase + tid];
-            shift = offset.Position;
-            offset.Position = float3(0.0, 0.0, 0.0);
+            BonePose offset = _Offsets[instance.OffsetBase + b];
+            offset.Position = 0;
             pose = OffsetPose(pose, offset);
         }
-        CompactAffine local = CompactFromPose(pose);
-        if (cleanParent < 0)
-            local.C3 += shift;
-        sPoses[tid] = local;
-        sParent[tid] = cleanParent;
-        InterlockedMax(sMaxDepth, gb.Depth);
+        sPoses[b] = CompactFromPose(pose);
+        sParent[b] = bone.Parent;
     }
     GroupMemoryBarrierWithGroupSync();
-    uint maxDepth = sMaxDepth;
-    if (instance.OffsetCount == 0u && maxDepth > 8u)
+    for (uint boneIndex = tid; boneIndex < count; boneIndex += 64u)
     {
-        for (uint step = 1u; step <= maxDepth; step <<= 1u)
+        CompactAffine result = sPoses[boneIndex];
+        int parent = sParent[boneIndex];
+        float3 shift = 0;
+        if (boneIndex < instance.OffsetCount)
+            shift = _Offsets[instance.OffsetBase + boneIndex].Position;
+        while (parent >= 0)
         {
-            int nextP = -1;
-            CompactAffine cur = (CompactAffine)0;
-            if (tid < boneCount)
-            {
-                int p = sParent[tid];
-                cur = sPoses[tid];
-                nextP = -1;
-                if (p >= 0 && (uint)p < boneCount)
-                {
-                    cur = MulCompact(sPoses[(uint)p], cur);
-                    nextP = sParent[(uint)p];
-                }
-            }
-            GroupMemoryBarrierWithGroupSync();
-            if (tid < boneCount)
-            {
-                sPoses[tid] = cur;
-                sParent[tid] = nextP;
-            }
-            GroupMemoryBarrierWithGroupSync();
+            result = MulCompact(sPoses[(uint)parent], result);
+            if ((uint)parent < instance.OffsetCount)
+                shift += _Offsets[instance.OffsetBase + parent].Position;
+            parent = sParent[(uint)parent];
         }
+        result.C3 += shift;
+        _Poses[instance.PoseBase + boneIndex] = ExpandCompact(result);
     }
-    else
-    {
-        for (uint d = 1u; d <= maxDepth; d++)
-        {
-            if (tid < boneCount && gb.Depth == d && cleanParent >= 0)
-            {
-                CompactAffine cur = MulCompact(sPoses[(uint)cleanParent], sPoses[tid]);
-                cur.C3 += shift;
-                sPoses[tid] = cur;
-            }
-            GroupMemoryBarrierWithGroupSync();
-        }
-    }
-    if (tid < boneCount)
-        _Poses[instance.PoseBase + tid] = ExpandCompact(sPoses[tid]);
+}
+
+void EvaluateGroup(uint3 groupId, uint tid)
+{
+    uint index = groupId.y * _DispatchWidth + groupId.x;
+    if (index >= _InstanceCount)
+        return;
+    GpuInstance instance = _Instances[index];
+    if (instance.BoneCount <= RIG_CAPACITY)
+        EvaluateSharedRig(instance, tid);
 }
 
 [numthreads(64, 1, 1)]
-void EvaluatePose(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+void EvaluatePose(uint3 groupId : SV_GroupID, uint tid : SV_GroupIndex)
 {
-    uint instIdx = groupId.y * _DispatchWidth + groupId.x;
-    if (instIdx >= _InstanceCount)
-        return;
-    uint tid = groupThreadId.x;
-    if (tid == 0u)
-    {
-        sInstance = _Instances[instIdx];
-        sMaxDepth = 0u;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    GpuInstance instance = sInstance;
-    if (instance.BoneCount > 64u)
-        return;
-    uint cachedMotions = min(instance.MotionCount, 16u);
-    if (tid < cachedMotions)
-        sMotions[tid] = _Motions[instance.MotionBase + tid];
-    GroupMemoryBarrierWithGroupSync();
-    EvaluateSmallRig(instance, tid);
+    EvaluateGroup(groupId, tid);
+}
+
+[numthreads(64, 1, 1)]
+void EvaluatePoseWide(uint3 groupId : SV_GroupID, uint tid : SV_GroupIndex)
+{
+    EvaluateGroup(groupId, tid);
 }
 
 [numthreads(64, 1, 1)]
@@ -353,14 +282,9 @@ void EvaluatePoseLarge(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
     GroupMemoryBarrierWithGroupSync();
     GpuInstance instance = sInstance;
     uint boneCount = instance.BoneCount;
-    uint cachedMotions = min(instance.MotionCount, 16u);
-    if (tid < cachedMotions)
-        sMotions[tid] = _Motions[instance.MotionBase + tid];
-    GroupMemoryBarrierWithGroupSync();
-
     if (boneCount <= 64u)
     {
-        EvaluateSmallRig(instance, tid);
+        EvaluateSharedRig(instance, tid);
     }
     else
     {
@@ -368,7 +292,7 @@ void EvaluatePoseLarge(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
         {
             GpuBone gb = _Bones[instance.BoneBase + b];
             int cleanParent = (gb.Parent >= 0 && (uint)gb.Parent < boneCount) ? gb.Parent : -1;
-            BonePose pose = EvaluateBoneCached(instance, b, gb);
+            BonePose pose = EvaluateBone(instance, b, gb);
             float3 shift = float3(0.0, 0.0, 0.0);
             if (b < instance.OffsetCount)
             {

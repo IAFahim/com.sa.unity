@@ -473,6 +473,7 @@ namespace SA
         readonly CommandBuffer commands = new CommandBuffer { name = "SA" };
         readonly ComputeShader shader = Resources.Load<ComputeShader>("SA/Animation");
         readonly int evaluateKernel;
+        readonly int evaluateWideKernel;
         readonly int evaluateLargeKernel;
         readonly int skinKernel;
         readonly int copyMatricesKernel;
@@ -491,6 +492,12 @@ namespace SA
             SkinMatrices = sharedSkin != null ? sharedSkin.Matrices : new GpuArray<float4x4>();
             evaluateKernel = shader.FindKernel("EvaluatePose");
             evaluateLargeKernel = shader.FindKernel("EvaluatePoseLarge");
+            evaluateWideKernel = evaluateLargeKernel;
+            if (shader.HasKernel("EvaluatePoseWide"))
+            {
+                int wide = shader.FindKernel("EvaluatePoseWide");
+                if (shader.IsSupported(wide)) evaluateWideKernel = wide;
+            }
             skinKernel = shader.FindKernel("Skin");
             copyMatricesKernel = shader.FindKernel("CopySkinMatrices");
             copyPaletteKernel = shader.FindKernel("CopyPaletteRanges");
@@ -506,7 +513,7 @@ namespace SA
                 uploadedInfluences = 0;
         }
 
-        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets, bool uploadSkinJobs = true, bool allSmallRigs = false, NativeArray<GpuPaletteCopy> paletteCopies = default)
+        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets, bool uploadSkinJobs = true, int maxRigBones = int.MaxValue, NativeArray<GpuPaletteCopy> paletteCopies = default)
         {
             var hasCopies = paletteCopies.IsCreated && paletteCopies.Length > 0;
             if (sharedSkin == null)
@@ -552,7 +559,7 @@ namespace SA
             commands.BeginSample("SA.GPU");
             if (instances.Length > 0)
             {
-                var eval = allSmallRigs ? evaluateKernel : evaluateLargeKernel;
+                var eval = maxRigBones <= 64 ? evaluateKernel : maxRigBones <= 128 ? evaluateWideKernel : evaluateLargeKernel;
                 Bind(eval, BonesId, Registry.BoneBuffer.Buffer);
                 Bind(eval, SamplesId, Registry.SampleBuffer.Buffer);
                 Bind(eval, TangentsId, Registry.TangentBuffer.Buffer);

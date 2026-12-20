@@ -457,7 +457,7 @@ namespace SA
             }
 
             using (UploadMarker.Auto())
-                pipeline.Execute(instancesSlice, motionsSlice, cpuPosesSlice, gpuPoseCount, skinJobsSlice, skinMatrixCount, offsetsSlice, !skinLayoutClean, maxRigBones <= 64, paletteCopiesSlice);
+                pipeline.Execute(instancesSlice, motionsSlice, cpuPosesSlice, gpuPoseCount, skinJobsSlice, skinMatrixCount, offsetsSlice, !skinLayoutClean, maxRigBones, paletteCopiesSlice);
         }
 
         bool Register(bool rigsChanged, bool skinsChanged)

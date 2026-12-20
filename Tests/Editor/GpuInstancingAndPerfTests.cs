@@ -172,7 +172,12 @@ namespace SA.Tests
         }
 
         [TestCase(49, false)]
+        [TestCase(64, false)]
+        [TestCase(65, true)]
         [TestCase(68, true)]
+        [TestCase(96, true)]
+        [TestCase(128, false)]
+        [TestCase(129, true)]
         [TestCase(140, false)]
         public void MultiBoneRigPathsMatchCpuEvaluationAndSkinning(int boneCount, bool humanoidBranching)
         {
@@ -218,7 +223,7 @@ namespace SA.Tests
                 jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = 0, OutputBase = 1 };
                 using var offsets = new NativeArray<BonePose>(0, Allocator.Temp);
                 using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
-                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, offsets);
+                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, offsets, maxRigBones: boneCount);
 
                 var poses = new float4x4[boneCount];
                 var matrices = new float4x4[1 + boneCount];
@@ -255,6 +260,9 @@ namespace SA.Tests
         }
 
         [TestCase(49)]
+        [TestCase(65)]
+        [TestCase(128)]
+        [TestCase(129)]
         [TestCase(140)]
         public void GpuParityWithMirroredAdditiveAndTransitionOffsets(int boneCount)
         {
@@ -312,7 +320,7 @@ namespace SA.Tests
                 var jobs = new NativeArray<GpuSkinJob>(1, Allocator.Temp);
                 jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = 0, OutputBase = 1 };
                 using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
-                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, added);
+                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, added, maxRigBones: boneCount);
 
                 var poses = new float4x4[boneCount];
                 pipeline.Poses.Buffer.GetData(poses, 0, 0, boneCount);
@@ -1190,7 +1198,7 @@ namespace SA.Tests
                 using var offsets = new NativeArray<BonePose>(0, Allocator.Temp);
                 using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
                 using var jobs = new NativeArray<GpuSkinJob>(0, Allocator.Temp);
-                pipeline.Execute(instances, motions, cpuPoses, boneCount, jobs, 1, offsets, true, allSmallRigs);
+                pipeline.Execute(instances, motions, cpuPoses, boneCount, jobs, 1, offsets, true, allSmallRigs ? boneCount : int.MaxValue);
 
                 var poses = new float4x4[boneCount];
                 pipeline.Poses.Buffer.GetData(poses, 0, 0, boneCount);
