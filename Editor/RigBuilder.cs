@@ -85,14 +85,18 @@ namespace SA.Editor
         public static List<Transform> Skeleton(Transform root, IReadOnlyList<AnimationClip> clips, IReadOnlyList<SkinAuthoring> skins, List<string> errors, IReadOnlyList<Transform> extraBones = null)
         {
             var required = new HashSet<Transform>();
+            var skinHolders = new HashSet<Transform>();
             if (skins.Count == 0)
                 foreach (var bone in root.GetComponentsInChildren<Transform>(true))
                     if (bone != root && InRig(root, bone))
                         required.Add(bone);
             foreach (var skin in skins)
+            {
+                skinHolders.Add(skin.transform);
                 foreach (var bone in skin.Bones)
                     if (bone != null)
                         required.Add(bone);
+            }
             if (clips != null)
                 foreach (var clip in clips)
                 {
@@ -144,7 +148,8 @@ namespace SA.Editor
             foreach (var bone in branches)
                 if (bone.parent == root)
                     foreach (var descendant in bone.GetComponentsInChildren<Transform>(true))
-                        closure.Add(descendant);
+                        if (descendant.childCount != 0 || !skinHolders.Contains(descendant))
+                            closure.Add(descendant);
             var ordered = new List<Transform>(closure.Count);
             Collect(root, closure, ordered);
             return ordered;
