@@ -226,6 +226,35 @@ void EvaluateSharedRig(GpuInstance instance, uint tid)
         sParent[b] = bone.Parent;
     }
     GroupMemoryBarrierWithGroupSync();
+#if !defined(WIDE_RIG)
+    if (instance.OffsetCount == 0 && count > 8u && _InstanceCount >= 4096u)
+    {
+        int parent = -1;
+        CompactAffine result = (CompactAffine)0;
+        if (tid < count)
+        {
+            parent = sParent[tid];
+            result = sPoses[tid];
+        }
+        for (uint step = 1; step < count; step *= 2)
+        {
+            if (parent >= 0)
+            {
+                result = MulCompact(sPoses[parent], result);
+                parent = sParent[parent];
+            }
+            GroupMemoryBarrierWithGroupSync();
+            if (tid < count)
+            {
+                sPoses[tid] = result;
+                sParent[tid] = parent;
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if (tid < count) _Poses[instance.PoseBase + tid] = ExpandCompact(result);
+        return;
+    }
+#endif
     for (uint boneIndex = tid; boneIndex < count; boneIndex += 64u)
     {
         CompactAffine result = sPoses[boneIndex];

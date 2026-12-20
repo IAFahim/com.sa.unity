@@ -100,7 +100,7 @@ Engines
 | skinning input | kernel pose | bone `LocalToWorld` |
 | take over a bone | no | disable `PoseDriven` or write after `CpuPoseSystem` in `PoseConstraintSystemGroup` |
 
-Both engines skin through the same vertex function.
+Both engines skin through the same vertex function. For a dispatch of at least 4,096 rigs with at most 64 bones each, the GPU can compose ancestors in doubling steps in workgroup memory. Rigs with eight bones or fewer or with live transition offsets use the direct parent walk. The 65–128 bone path still uses 64 threads on supported hardware.
 
 Transitions without transition clips
 ------------------------------------

@@ -171,15 +171,17 @@ namespace SA.Tests
             Assert.AreEqual(16, UnsafeUtility.SizeOf<GpuPaletteCopy>());
         }
 
-        [TestCase(49, false)]
-        [TestCase(64, false)]
-        [TestCase(65, true)]
-        [TestCase(68, true)]
-        [TestCase(96, true)]
-        [TestCase(128, false)]
-        [TestCase(129, true)]
-        [TestCase(140, false)]
-        public void MultiBoneRigPathsMatchCpuEvaluationAndSkinning(int boneCount, bool humanoidBranching)
+        [TestCase(49, false, 1)]
+        [TestCase(64, false, 1)]
+        [TestCase(49, false, 4096)]
+        [TestCase(64, true, 4097)]
+        [TestCase(65, true, 1)]
+        [TestCase(68, true, 1)]
+        [TestCase(96, true, 1)]
+        [TestCase(128, false, 1)]
+        [TestCase(129, true, 1)]
+        [TestCase(140, false, 1)]
+        public void MultiBoneRigPathsMatchCpuEvaluationAndSkinning(int boneCount, bool humanoidBranching, int count)
         {
             TestRigs.RequireGpu();
             BuildSyntheticRig(boneCount, humanoidBranching, false, true, out var skeleton, out var clips, out var masks, out var skin);
@@ -208,26 +210,25 @@ namespace SA.Tests
                             pipeline.Registry.MaskBases[masks[view[i].Mask.Index].Value.Value.Id],
                             Evaluation.Mirrored(clips, view[i])));
 
-                var instances = new NativeArray<GpuInstance>(1, Allocator.Temp);
-                instances[0] = new GpuInstance
-                {
-                    BoneBase = (uint)record.BoneBase,
-                    BoneCount = (uint)boneCount,
-                    PoseBase = 0,
-                    MotionBase = 0,
-                    MotionCount = (uint)motions.Length,
-                    OffsetBase = 0,
-                    OffsetCount = 0
-                };
+                var instances = new NativeArray<GpuInstance>(count, Allocator.Temp);
+                for (var index = 0; index < count; index++)
+                    instances[index] = new GpuInstance
+                    {
+                        BoneBase = (uint)record.BoneBase,
+                        BoneCount = (uint)boneCount,
+                        PoseBase = (uint)(index * boneCount),
+                        MotionCount = (uint)motions.Length
+                    };
+                int last = (count - 1) * boneCount;
                 var jobs = new NativeArray<GpuSkinJob>(1, Allocator.Temp);
-                jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = 0, OutputBase = 1 };
+                jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = (uint)last, OutputBase = 1 };
                 using var offsets = new NativeArray<BonePose>(0, Allocator.Temp);
                 using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
-                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, offsets, maxRigBones: boneCount);
+                pipeline.Execute(instances, motions.AsArray(), cpuPoses, count * boneCount, jobs, 1 + boneCount, offsets, maxRigBones: boneCount);
 
                 var poses = new float4x4[boneCount];
                 var matrices = new float4x4[1 + boneCount];
-                pipeline.Poses.Buffer.GetData(poses, 0, 0, boneCount);
+                pipeline.Poses.Buffer.GetData(poses, 0, last, boneCount);
                 pipeline.SkinMatrices.Buffer.GetData(matrices, 0, 0, 1 + boneCount);
 
                 var expectedPoses = new float3x4[boneCount];
