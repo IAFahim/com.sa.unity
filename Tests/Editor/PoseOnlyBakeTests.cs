@@ -26,6 +26,7 @@ namespace SA.Tests
     public class PoseOnlyBakeTests
     {
         const string Folder = "Assets/SA.BakeProbe";
+        const string MeshPath = Folder + "/Mesh.asset";
         const string WithBones = "SaBakeEntities";
         const string PoseOnly = "SaBakePoseOnly";
         const string VisualsRig = "SaBakeVisuals";
@@ -66,7 +67,6 @@ namespace SA.Tests
                     AssetDatabase.DeleteAsset(entry);
             if (!hadCache && AssetDatabase.IsValidFolder(Cache) && AssetDatabase.FindAssets(string.Empty, new[] { Cache }).Length == 0)
                 AssetDatabase.DeleteAsset(Cache);
-            LogAssert.ignoreFailingMessages = false;
         }
 
         static void Remove()
@@ -137,7 +137,7 @@ namespace SA.Tests
             if (mesh == null)
             {
                 mesh = SkinMesh(holder.transform, bones.ToArray());
-                AssetDatabase.CreateAsset(mesh, Folder + "/Mesh.asset");
+                AssetDatabase.CreateAsset(mesh, MeshPath);
             }
             if (clip == null)
             {
@@ -173,7 +173,7 @@ namespace SA.Tests
         static World Load(string scenePath, out Entity sceneEntity)
         {
             var world = new World("SA.BakeProbe", WorldFlags.Game);
-            var kept = new List<Type>();
+            var kept = new List<Type> { typeof(TransformSystemGroup) };
             foreach (var type in DefaultWorldInitialization.GetAllSystems(WorldSystemFilterFlags.Default))
             {
                 var space = type.Namespace ?? string.Empty;
@@ -182,7 +182,7 @@ namespace SA.Tests
             }
             DefaultWorldInitialization.AddSystemsToRootLevelSystemGroups(world, kept.ToArray());
             var guid = new Hash128(AssetDatabase.AssetPathToGUID(scenePath));
-            sceneEntity = SceneSystem.LoadSceneAsync(world.Unmanaged, guid, new SceneSystem.LoadParameters { Flags = SceneLoadFlags.BlockOnStreamIn });
+            sceneEntity = SceneSystem.LoadSceneAsync(world.Unmanaged, guid, new SceneSystem.LoadParameters { Flags = SceneLoadFlags.BlockOnImport | SceneLoadFlags.BlockOnStreamIn });
             return world;
         }
 
@@ -299,7 +299,6 @@ namespace SA.Tests
         public IEnumerator ACharacterBakedWithoutBoneEntitiesPlaysLikeOneBakedWithThem()
         {
             TestRigs.RequireGpu();
-            LogAssert.ignoreFailingMessages = true;
             var scene = NewScene();
             AssetDatabase.CreateFolder("Assets", "SA.BakeProbe");
             var shader = Shader.Find("SA/Skinned Lit");
@@ -326,6 +325,10 @@ namespace SA.Tests
             Assert.IsTrue(EditorSceneManager.SaveScene(scene, path), "the sub scene was not saved");
             Close(scene);
             AssetDatabase.Refresh();
+            mesh = AssetDatabase.LoadAssetAtPath<Mesh>(MeshPath);
+            Assert.IsTrue(mesh != null, "the saved skin mesh did not load");
+            const string rejection = "SA: " + Attached + ": Bones is PoseOnly, but renderer 'Prop' sits under bone 'Prop' and needs that bone entity to carry it. Set Bones to Entities on SharedFamilyAuthoring, or skin the renderer.";
+            LogAssert.Expect(LogType.Error, new Regex(@"\A(?:" + WorkerPrefix + ")?" + Regex.Escape(rejection) + @"\z"));
             var world = Load(path, out var sceneEntity);
             try
             {
@@ -341,6 +344,8 @@ namespace SA.Tests
                 world.EntityManager.CompleteAllTrackedJobs();
                 Check(world, rigFromMesh);
                 CheckVisuals(world);
+                GC.KeepAlive(mesh);
+                LogAssert.NoUnexpectedReceived();
             }
             finally
             {

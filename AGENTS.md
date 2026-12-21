@@ -1,3 +1,8 @@
+Start here
+==========
+
+Pull and read [Unity CLI field notes](https://github.com/IAFahim/unity-cli-skill/blob/main/skills/unity-cli-field-notes/SKILL.md) before Unity work. Follow its owner rules, including one locked Editor, generated serialized assets, Burst jobs for ECS, Inspector references, no code comments and zero new warnings.
+
 Gotchas
 =======
 

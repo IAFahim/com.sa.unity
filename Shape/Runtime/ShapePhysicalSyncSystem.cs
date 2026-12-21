@@ -23,6 +23,7 @@ namespace SA.Shape.Unity
         internal const int MaxBones = 128;
 
         EntityQuery physicalQuery;
+        ShapePhysicalSyncJob sync;
         NativeArray<int> parents;
         NativeArray<ShapePhysicalRest> restSnapshot;
         NativeArray<Affine> affines;
@@ -65,6 +66,26 @@ namespace SA.Shape.Unity
             nextBodies = new NativeArray<ShapePhysicalBody>(MaxBones, Allocator.Persistent);
             nextJoints = new NativeArray<ShapePhysicalJoint>(MaxBones, Allocator.Persistent);
             diagnostics = new NativeReference<ShapePhysicalSyncDiagnostics>(Allocator.Persistent);
+            sync = new ShapePhysicalSyncJob
+            {
+                Entities = state.GetEntityTypeHandle(),
+                Physicals = state.GetComponentLookup<ShapePhysical>(),
+                Shapes = state.GetComponentTypeHandle<ShapeState>(true),
+                Channels = state.GetBufferTypeHandle<ShapeChannelState>(),
+                Rest = state.GetBufferTypeHandle<ShapePhysicalRest>(true),
+                Bodies = state.GetBufferTypeHandle<ShapePhysicalBody>(),
+                Joints = state.GetBufferTypeHandle<ShapePhysicalJoint>(),
+                Deformations = state.GetBufferTypeHandle<ShapeSkinDeformation>(true),
+                Contacts = state.GetComponentTypeHandle<ShapeContactState>(true),
+                Rigs = state.GetComponentTypeHandle<Rig>(true),
+                Parents = parents,
+                RestSnapshot = restSnapshot,
+                Affines = affines,
+                Previous = previous,
+                NextBodies = nextBodies,
+                NextJoints = nextJoints,
+                Diagnostics = diagnostics
+            };
         }
 
         public void OnDestroy(ref SystemState state)
@@ -91,26 +112,17 @@ namespace SA.Shape.Unity
 
         public void OnUpdate(ref SystemState state)
         {
-            pending = new ShapePhysicalSyncJob
-            {
-                Entities = state.GetEntityTypeHandle(),
-                Physicals = state.GetComponentLookup<ShapePhysical>(),
-                Shapes = state.GetComponentTypeHandle<ShapeState>(true),
-                Channels = state.GetBufferTypeHandle<ShapeChannelState>(),
-                Rest = state.GetBufferTypeHandle<ShapePhysicalRest>(true),
-                Bodies = state.GetBufferTypeHandle<ShapePhysicalBody>(),
-                Joints = state.GetBufferTypeHandle<ShapePhysicalJoint>(),
-                Deformations = state.GetBufferTypeHandle<ShapeSkinDeformation>(true),
-                Contacts = state.GetComponentTypeHandle<ShapeContactState>(true),
-                Rigs = state.GetComponentTypeHandle<Rig>(true),
-                Parents = parents,
-                RestSnapshot = restSnapshot,
-                Affines = affines,
-                Previous = previous,
-                NextBodies = nextBodies,
-                NextJoints = nextJoints,
-                Diagnostics = diagnostics
-            }.Schedule(physicalQuery, state.Dependency);
+            sync.Entities.Update(ref state);
+            sync.Physicals.Update(ref state);
+            sync.Shapes.Update(ref state);
+            sync.Channels.Update(ref state);
+            sync.Rest.Update(ref state);
+            sync.Bodies.Update(ref state);
+            sync.Joints.Update(ref state);
+            sync.Deformations.Update(ref state);
+            sync.Contacts.Update(ref state);
+            sync.Rigs.Update(ref state);
+            pending = sync.Schedule(physicalQuery, state.Dependency);
             state.Dependency = pending;
         }
     }

@@ -15,7 +15,7 @@ namespace SA.Tests
     public class GpuInstancingAndPerfTests
     {
         static void BuildSyntheticRig(int boneCount, bool humanoidBranching, bool mirror, bool tangents,
-            out BlobAssetReference<RigBlob> skeleton, out ClipAsset[] clips, out MaskAsset[] masks, out BlobAssetReference<SkinBlob> skin)
+            out BlobAssetReference<RigBlob> skeleton, out ClipAsset[] clips, out MaskAsset[] masks, out BlobAssetReference<SkinBlob> skin, bool reverse = false)
         {
             using (var builder = new BlobBuilder(Allocator.Temp))
             {
@@ -39,7 +39,7 @@ namespace SA.Tests
                     }
                     bones[b] = new Bone
                     {
-                        Parent = parent,
+                        Parent = reverse ? (b + 1 == boneCount ? -1 : b + 1) : parent,
                         Rest = new BonePose
                         {
                             Position = new float3(0.03f * (b % 5), 0.12f, -0.02f * (b % 3)),
@@ -171,10 +171,17 @@ namespace SA.Tests
             Assert.AreEqual(16, UnsafeUtility.SizeOf<GpuPaletteCopy>());
         }
 
-        [TestCase(49, false)]
-        [TestCase(68, true)]
-        [TestCase(140, false)]
-        public void MultiBoneRigPathsMatchCpuEvaluationAndSkinning(int boneCount, bool humanoidBranching)
+        [TestCase(49, false, 1)]
+        [TestCase(64, false, 1)]
+        [TestCase(49, false, 4096)]
+        [TestCase(64, true, 4097)]
+        [TestCase(65, true, 1)]
+        [TestCase(68, true, 1)]
+        [TestCase(96, true, 1)]
+        [TestCase(128, false, 1)]
+        [TestCase(129, true, 1)]
+        [TestCase(140, false, 1)]
+        public void MultiBoneRigPathsMatchCpuEvaluationAndSkinning(int boneCount, bool humanoidBranching, int count)
         {
             TestRigs.RequireGpu();
             BuildSyntheticRig(boneCount, humanoidBranching, false, true, out var skeleton, out var clips, out var masks, out var skin);
@@ -203,26 +210,25 @@ namespace SA.Tests
                             pipeline.Registry.MaskBases[masks[view[i].Mask.Index].Value.Value.Id],
                             Evaluation.Mirrored(clips, view[i])));
 
-                var instances = new NativeArray<GpuInstance>(1, Allocator.Temp);
-                instances[0] = new GpuInstance
-                {
-                    BoneBase = (uint)record.BoneBase,
-                    BoneCount = (uint)boneCount,
-                    PoseBase = 0,
-                    MotionBase = 0,
-                    MotionCount = (uint)motions.Length,
-                    OffsetBase = 0,
-                    OffsetCount = 0
-                };
+                var instances = new NativeArray<GpuInstance>(count, Allocator.Temp);
+                for (var index = 0; index < count; index++)
+                    instances[index] = new GpuInstance
+                    {
+                        BoneBase = (uint)record.BoneBase,
+                        BoneCount = (uint)boneCount,
+                        PoseBase = (uint)(index * boneCount),
+                        MotionCount = (uint)motions.Length
+                    };
+                int last = (count - 1) * boneCount;
                 var jobs = new NativeArray<GpuSkinJob>(1, Allocator.Temp);
-                jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = 0, OutputBase = 1 };
+                jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = (uint)last, OutputBase = 1 };
                 using var offsets = new NativeArray<BonePose>(0, Allocator.Temp);
                 using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
-                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, offsets);
+                pipeline.Execute(instances, motions.AsArray(), cpuPoses, count * boneCount, jobs, 1 + boneCount, offsets, maxRigBones: boneCount);
 
                 var poses = new float4x4[boneCount];
                 var matrices = new float4x4[1 + boneCount];
-                pipeline.Poses.Buffer.GetData(poses, 0, 0, boneCount);
+                pipeline.Poses.Buffer.GetData(poses, 0, last, boneCount);
                 pipeline.SkinMatrices.Buffer.GetData(matrices, 0, 0, 1 + boneCount);
 
                 var expectedPoses = new float3x4[boneCount];
@@ -255,6 +261,9 @@ namespace SA.Tests
         }
 
         [TestCase(49)]
+        [TestCase(65)]
+        [TestCase(128)]
+        [TestCase(129)]
         [TestCase(140)]
         public void GpuParityWithMirroredAdditiveAndTransitionOffsets(int boneCount)
         {
@@ -312,7 +321,7 @@ namespace SA.Tests
                 var jobs = new NativeArray<GpuSkinJob>(1, Allocator.Temp);
                 jobs[0] = new GpuSkinJob { Skin = 0, PoseBase = 0, OutputBase = 1 };
                 using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
-                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, added);
+                pipeline.Execute(instances, motions.AsArray(), cpuPoses, boneCount, jobs, 1 + boneCount, added, maxRigBones: boneCount);
 
                 var poses = new float4x4[boneCount];
                 pipeline.Poses.Buffer.GetData(poses, 0, 0, boneCount);
@@ -354,6 +363,72 @@ namespace SA.Tests
             var skinEntity = manager.CreateEntity(typeof(Skin), typeof(SkinBinding));
             manager.SetComponentData(skinEntity, new Skin { Value = skin, Rig = rig });
             return (rig, skinEntity);
+        }
+
+        [TestCase(49, false)]
+        [TestCase(66, true)]
+        [TestCase(129, false)]
+        public void DirectBurstPaletteAndGpuAgreeAcrossCullingAndEngineChanges(int bones, bool reverse)
+        {
+            TestRigs.RequireGpu();
+            BuildSyntheticRig(bones, !reverse, true, true, out var skeleton, out var clips, out var masks, out var skin, reverse);
+            using var world = new World("SA.PaletteSampling");
+            try
+            {
+                var manager = world.EntityManager;
+                var (gpu, gpuSkin) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+                var (cpu, cpuSkin) = CreateRigAndSkin(manager, skeleton, clips, masks, skin);
+                foreach (var actor in new[] { gpu, cpu })
+                {
+                    var states = manager.GetBuffer<ClipState>(actor);
+                    Playback.Blend(ref states, new[] { Names.ClipAt(clips, 0), Names.ClipAt(clips, 1) },
+                        new[] { .28f, .72f }, 0f, PlayOptions.Default);
+                    Playback.Play(ref states, Names.ClipAt(clips, 2),
+                        PlayOptions.Default.WithLayer(1).WithMode(ClipMode.Additive).WithMask(Names.MaskAt(masks, 1)).WithMirror(true));
+                    Playback.Step(ref states, clips, .17f);
+                    manager.AddComponentData(actor, new RecentFrames { Offsets = RecentFrames.Added });
+                    var offsets = manager.AddBuffer<GpuBoneTransition>(actor);
+                    for (int b = 0; b < bones; b++)
+                        offsets.Add(new GpuBoneTransition
+                        {
+                            Added = new BonePose { Rotation = quaternion.RotateX(.01f), Scale = new float3(1), Position = new float3(.002f, 0, .003f) }
+                        });
+                }
+                manager.AddComponent<CpuPaletteSampling>(cpu);
+                var system = world.GetOrCreateSystemManaged<SkinningSystem>();
+                var gpuValues = new float4x4[bones];
+                var cpuValues = new float4x4[bones];
+                void Check(int cpuCount)
+                {
+                    system.Update();
+                    Assert.AreEqual(cpuCount, system.CpuPoseCount);
+                    int gpuBase = (int)manager.GetComponentData<SkinBinding>(gpuSkin).MatrixBase;
+                    int cpuBase = (int)manager.GetComponentData<SkinBinding>(cpuSkin).MatrixBase;
+                    Assert.AreNotEqual(gpuBase, cpuBase);
+                    system.SkinMatrixBuffer.GetData(gpuValues, 0, gpuBase, bones);
+                    system.SkinMatrixBuffer.GetData(cpuValues, 0, cpuBase, bones);
+                    for (int i = 0; i < bones; i++)
+                        AssertMatrixNear(PoseAlgebra.Affine(gpuValues[i]), cpuValues[i]);
+                }
+                Check(bones);
+                RigControl.SetCulled(manager, cpu, true);
+                system.Update();
+                Assert.AreEqual(0, system.CpuPoseCount);
+                RigControl.SetCulled(manager, cpu, false);
+                Check(bones);
+                manager.RemoveComponent<CpuPaletteSampling>(cpu);
+                Check(0);
+                manager.AddComponent<CpuPaletteSampling>(gpu);
+                Check(bones);
+                manager.RemoveComponent<RecentFrames>(gpu);
+                manager.RemoveComponent<RecentFrames>(cpu);
+                Check(bones);
+                Check(bones);
+            }
+            finally
+            {
+                DisposeRig(ref skeleton, clips, masks, ref skin);
+            }
         }
 
         [Test]
@@ -1190,7 +1265,7 @@ namespace SA.Tests
                 using var offsets = new NativeArray<BonePose>(0, Allocator.Temp);
                 using var cpuPoses = new NativeArray<float4x4>(0, Allocator.Temp);
                 using var jobs = new NativeArray<GpuSkinJob>(0, Allocator.Temp);
-                pipeline.Execute(instances, motions, cpuPoses, boneCount, jobs, 1, offsets, true, allSmallRigs);
+                pipeline.Execute(instances, motions, cpuPoses, boneCount, jobs, 1, offsets, true, allSmallRigs ? boneCount : int.MaxValue);
 
                 var poses = new float4x4[boneCount];
                 pipeline.Poses.Buffer.GetData(poses, 0, 0, boneCount);

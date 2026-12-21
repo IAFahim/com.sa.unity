@@ -258,6 +258,7 @@ namespace SA
                         Clips = GetBufferTypeHandle<ClipAsset>(true),
                         Masks = GetBufferTypeHandle<MaskAsset>(true),
                         Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                        Sampling = GetComponentTypeHandle<CpuPaletteSampling>(true),
                         Culled = GetComponentTypeHandle<RigCulled>(true),
                         Timelines = GetComponentTypeHandle<SharedTimeline>(true),
                         Worlds = GetComponentTypeHandle<LocalToWorld>(true),
@@ -267,6 +268,7 @@ namespace SA
                         Slots = GetComponentTypeHandle<PoseSlot>(),
                         BoneWorlds = GetComponentLookup<LocalToWorld>(true),
                         Records = pipeline.Registry.Rigs,
+                        Hierarchy = pipeline.Registry.Hierarchy.AsArray(),
                         ClipSamples = pipeline.Registry.ClipSamples,
                         MaskBases = pipeline.Registry.MaskBases,
                         Bases = rigCountsSlice,
@@ -310,6 +312,7 @@ namespace SA
                         Clips = GetBufferTypeHandle<ClipAsset>(true),
                         Masks = GetBufferTypeHandle<MaskAsset>(true),
                         Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                        Sampling = GetComponentTypeHandle<CpuPaletteSampling>(true),
                         Culled = GetComponentTypeHandle<RigCulled>(true),
                         Timelines = GetComponentTypeHandle<SharedTimeline>(true),
                         Frames = GetComponentTypeHandle<RecentFrames>(true),
@@ -377,6 +380,7 @@ namespace SA
                         Clips = GetBufferTypeHandle<ClipAsset>(true),
                         Masks = GetBufferTypeHandle<MaskAsset>(true),
                         Cpu = GetComponentTypeHandle<CpuEngine>(true),
+                        Sampling = GetComponentTypeHandle<CpuPaletteSampling>(true),
                         Culled = GetComponentTypeHandle<RigCulled>(true),
                         Timelines = GetComponentTypeHandle<SharedTimeline>(true),
                         Worlds = GetComponentTypeHandle<LocalToWorld>(true),
@@ -386,6 +390,7 @@ namespace SA
                         Slots = GetComponentTypeHandle<PoseSlot>(),
                         BoneWorlds = GetComponentLookup<LocalToWorld>(true),
                         Records = pipeline.Registry.Rigs,
+                        Hierarchy = pipeline.Registry.Hierarchy.AsArray(),
                         ClipSamples = pipeline.Registry.ClipSamples,
                         MaskBases = pipeline.Registry.MaskBases,
                         Bases = rigCountsSlice,
@@ -457,7 +462,7 @@ namespace SA
             }
 
             using (UploadMarker.Auto())
-                pipeline.Execute(instancesSlice, motionsSlice, cpuPosesSlice, gpuPoseCount, skinJobsSlice, skinMatrixCount, offsetsSlice, !skinLayoutClean, maxRigBones <= 64, paletteCopiesSlice);
+                pipeline.Execute(instancesSlice, motionsSlice, cpuPosesSlice, gpuPoseCount, skinJobsSlice, skinMatrixCount, offsetsSlice, !skinLayoutClean, maxRigBones, paletteCopiesSlice);
         }
 
         bool Register(bool rigsChanged, bool skinsChanged)
@@ -540,6 +545,7 @@ namespace SA
             [ReadOnly] public BufferTypeHandle<ClipAsset> Clips;
             [ReadOnly] public BufferTypeHandle<MaskAsset> Masks;
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
+            [ReadOnly] public ComponentTypeHandle<CpuPaletteSampling> Sampling;
             [ReadOnly] public ComponentTypeHandle<RigCulled> Culled;
             [ReadOnly] public ComponentTypeHandle<SharedTimeline> Timelines;
             [ReadOnly] public ComponentTypeHandle<RecentFrames> Frames;
@@ -552,14 +558,16 @@ namespace SA
                 var rigs = chunk.GetNativeArray(ref Rigs);
                 var states = chunk.GetBufferAccessor(ref States);
                 var counts = default(RigTally);
-                var poseOnly = chunk.Has(ref Timelines) && !chunk.Has(ref BoneEntities);
+                var hasBones = chunk.Has(ref BoneEntities);
+                var poseOnly = chunk.Has(ref Timelines) && !hasBones;
+                var direct = !hasBones && chunk.Has(ref Sampling);
                 for (var i = 0; i < chunk.Count; i++)
                 {
                     var reference = rigs[i].Value;
                     if (!reference.IsCreated || poseOnly || IsCulled(chunk, ref Culled, i))
                         continue;
                     ref var rig = ref reference.Value;
-                    if (OnCpu(chunk, ref Cpu, i))
+                    if (direct || OnCpu(chunk, ref Cpu, i))
                     {
                         counts.CpuBones += rig.Bones.Length;
                         continue;
@@ -668,6 +676,7 @@ namespace SA
             [ReadOnly] public BufferTypeHandle<ClipAsset> Clips;
             [ReadOnly] public BufferTypeHandle<MaskAsset> Masks;
             [ReadOnly] public ComponentTypeHandle<CpuEngine> Cpu;
+            [ReadOnly] public ComponentTypeHandle<CpuPaletteSampling> Sampling;
             [ReadOnly] public ComponentTypeHandle<RigCulled> Culled;
             [ReadOnly] public ComponentTypeHandle<SharedTimeline> Timelines;
             [ReadOnly] public ComponentTypeHandle<LocalToWorld> Worlds;
@@ -677,6 +686,7 @@ namespace SA
             public ComponentTypeHandle<PoseSlot> Slots;
             [ReadOnly] public ComponentLookup<LocalToWorld> BoneWorlds;
             [ReadOnly] public NativeHashMap<Hash128, RigRecord> Records;
+            [ReadOnly] public NativeArray<int2> Hierarchy;
             [ReadOnly] public NativeHashMap<Hash128, int> ClipSamples;
             [ReadOnly] public NativeHashMap<Hash128, int> MaskBases;
             [ReadOnly] public NativeArray<RigTally> Bases;
@@ -700,6 +710,7 @@ namespace SA
                 var slots = chunk.GetNativeArray(ref Slots);
                 var hasBones = chunk.Has(ref BoneEntities);
                 var poseOnly = !hasBones && chunk.Has(ref Timelines);
+                var direct = !hasBones && chunk.Has(ref Sampling);
                 var boneEntities = hasBones ? chunk.GetBufferAccessor(ref BoneEntities) : default;
                 var at = Bases[unfilteredChunkIndex];
                 var chunkMotionEnd = EnforceMotionCap ? at.Motions + ChunkMotionCaps[unfilteredChunkIndex] : int.MaxValue;
@@ -723,7 +734,20 @@ namespace SA
                         ref var rig = ref reference.Value;
                         boneCount = rig.Bones.Length;
                         var culled = IsCulled(chunk, ref Culled, i);
-                        if (!culled && !poseOnly && OnCpu(chunk, ref Cpu, i))
+                        if (!culled && !poseOnly && direct)
+                        {
+                            if (TryGetRigRecord(rig.Id, ref lastRigId, ref lastRigRecord, ref lastRigFound, ref hasLastRig, out var layout))
+                            {
+                                slot = GpuPoseCount + at.CpuBones;
+                                var offsets = OffsetsLive(chunk, ref Frames, ref Transitions, i, boneCount)
+                                    ? chunk.GetBufferAccessor(ref Transitions)[i].AsNativeArray().AsReadOnlySpan()
+                                    : default;
+                                SamplePalette(ref rig, layout.BoneBase, at.CpuBones, clips[i].AsNativeArray().AsReadOnlySpan(),
+                                    masks[i].AsNativeArray().AsReadOnlySpan(), states[i].AsNativeArray().AsReadOnlySpan(), offsets);
+                            }
+                            at.CpuBones += boneCount;
+                        }
+                        else if (!culled && !poseOnly && OnCpu(chunk, ref Cpu, i))
                         {
                             slot = GpuPoseCount + at.CpuBones;
                             var rigFromWorld = math.inverse(worlds[i].Value);
@@ -764,6 +788,32 @@ namespace SA
                         }
                     }
                     slots[i] = new PoseSlot { Base = slot, BoneCount = boneCount, Generation = Generation };
+                }
+            }
+
+            void SamplePalette(ref RigBlob rig, int first, int destination,
+                System.ReadOnlySpan<ClipAsset> clips, System.ReadOnlySpan<MaskAsset> masks,
+                System.ReadOnlySpan<ClipState> states, System.ReadOnlySpan<GpuBoneTransition> offsets)
+            {
+                System.Span<int> order = stackalloc int[states.Length];
+                LayerOrder.Of(states, order);
+                for (int i = 0; i < rig.Bones.Length; i++)
+                {
+                    var step = Hierarchy[first + i];
+                    var pose = Evaluation.Bone(ref rig, clips, masks, states, order, step.x);
+                    float3 shift = 0;
+                    if (!offsets.IsEmpty)
+                    {
+                        var delta = offsets[step.x].Added;
+                        shift = delta.Position;
+                        delta.Position = 0;
+                        pose = PoseAlgebra.Offset(pose, delta);
+                    }
+                    var matrix = PoseAlgebra.Affine(pose);
+                    if (step.y >= 0)
+                        matrix = PoseAlgebra.Mul(PoseAlgebra.Affine(CpuPoses[destination + step.y]), matrix);
+                    matrix.c3 += shift;
+                    CpuPoses[destination + step.x] = GpuFrame.Pack(matrix);
                 }
             }
 

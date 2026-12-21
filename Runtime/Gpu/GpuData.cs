@@ -270,6 +270,7 @@ namespace SA
         public NativeHashMap<Hash128, RigRecord> Rigs = new NativeHashMap<Hash128, RigRecord>(16, Allocator.Persistent);
         public NativeHashMap<Hash128, int3> Skins = new NativeHashMap<Hash128, int3>(16, Allocator.Persistent);
         public NativeList<GpuBone> Bones = new NativeList<GpuBone>(Allocator.Persistent);
+        public NativeList<int2> Hierarchy = new NativeList<int2>(Allocator.Persistent);
         public NativeList<BonePose> Samples = new NativeList<BonePose>(Allocator.Persistent);
         public NativeList<BoneTangent> Tangents = new NativeList<BoneTangent>(Allocator.Persistent);
         public NativeHashMap<Hash128, int> ClipSamples = new NativeHashMap<Hash128, int>(16, Allocator.Persistent);
@@ -298,7 +299,10 @@ namespace SA
             if (Rigs.ContainsKey(rig.Id))
                 return;
             var boneCount = rig.Bones.Length;
-            Rigs.Add(rig.Id, new RigRecord { BoneBase = Bones.Length });
+            int first = Bones.Length;
+            Rigs.Add(rig.Id, new RigRecord { BoneBase = first });
+            using var depths = new NativeArray<int>(boneCount + 1, Allocator.Temp);
+            var counts = depths.AsSpan();
             for (var b = 0; b < boneCount; b++)
             {
                 var rest = rig.Bones[b].Rest;
@@ -325,11 +329,25 @@ namespace SA
                     cleanParent = -1;
                     depth = 0;
                 }
+                counts[(int)depth]++;
                 Bones.Add(new GpuBone
                 {
                     Parent = cleanParent, RestPosition = rest.Position, RestRotation = rest.Rotation.value, RestScale = rest.Scale,
                     MirrorSource = mirror.Source, MirrorBefore = mirror.Before.value, MirrorAfter = mirror.After.value, Depth = depth
                 });
+            }
+            Hierarchy.ResizeUninitialized(first + boneCount);
+            int cursor = first;
+            for (var depth = 0; depth < counts.Length; depth++)
+            {
+                var count = counts[depth];
+                counts[depth] = cursor;
+                cursor += count;
+            }
+            for (var b = 0; b < boneCount; b++)
+            {
+                var bone = Bones[first + b];
+                Hierarchy[counts[(int)bone.Depth]++] = new int2(b, bone.Parent);
             }
         }
 
@@ -409,6 +427,7 @@ namespace SA
             Rigs.Dispose();
             Skins.Dispose();
             Bones.Dispose();
+            Hierarchy.Dispose();
             Samples.Dispose();
             Tangents.Dispose();
             ClipSamples.Dispose();
@@ -473,6 +492,7 @@ namespace SA
         readonly CommandBuffer commands = new CommandBuffer { name = "SA" };
         readonly ComputeShader shader = Resources.Load<ComputeShader>("SA/Animation");
         readonly int evaluateKernel;
+        readonly int evaluateWideKernel;
         readonly int evaluateLargeKernel;
         readonly int skinKernel;
         readonly int copyMatricesKernel;
@@ -491,6 +511,12 @@ namespace SA
             SkinMatrices = sharedSkin != null ? sharedSkin.Matrices : new GpuArray<float4x4>();
             evaluateKernel = shader.FindKernel("EvaluatePose");
             evaluateLargeKernel = shader.FindKernel("EvaluatePoseLarge");
+            evaluateWideKernel = evaluateLargeKernel;
+            if (shader.HasKernel("EvaluatePoseWide"))
+            {
+                int wide = shader.FindKernel("EvaluatePoseWide");
+                if (shader.IsSupported(wide)) evaluateWideKernel = wide;
+            }
             skinKernel = shader.FindKernel("Skin");
             copyMatricesKernel = shader.FindKernel("CopySkinMatrices");
             copyPaletteKernel = shader.FindKernel("CopyPaletteRanges");
@@ -506,7 +532,7 @@ namespace SA
                 uploadedInfluences = 0;
         }
 
-        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets, bool uploadSkinJobs = true, bool allSmallRigs = false, NativeArray<GpuPaletteCopy> paletteCopies = default)
+        public void Execute(NativeArray<GpuInstance> instances, NativeArray<GpuMotion> motions, NativeArray<float4x4> cpuPoses, int gpuPoseCount, NativeArray<GpuSkinJob> skinJobs, int skinMatrixCount, NativeArray<BonePose> offsets, bool uploadSkinJobs = true, int maxRigBones = int.MaxValue, NativeArray<GpuPaletteCopy> paletteCopies = default)
         {
             var hasCopies = paletteCopies.IsCreated && paletteCopies.Length > 0;
             if (sharedSkin == null)
@@ -552,7 +578,7 @@ namespace SA
             commands.BeginSample("SA.GPU");
             if (instances.Length > 0)
             {
-                var eval = allSmallRigs ? evaluateKernel : evaluateLargeKernel;
+                var eval = maxRigBones <= 64 ? evaluateKernel : maxRigBones <= 128 ? evaluateWideKernel : evaluateLargeKernel;
                 Bind(eval, BonesId, Registry.BoneBuffer.Buffer);
                 Bind(eval, SamplesId, Registry.SampleBuffer.Buffer);
                 Bind(eval, TangentsId, Registry.TangentBuffer.Buffer);

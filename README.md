@@ -26,6 +26,8 @@ Shared-family rigs
 
 In **Shared Family Authoring**, **Bones** defaults to **Entities**. Select **PoseOnly** for rigs whose bones are only used for skinning. Select **Entities** for Shape, foot planting, pose features, or rigid renderers attached to bones. Both settings expose the evaluated pose through `SharedFamilyPose`.
 
+Shape and shared playback use the same Avatar calibration for a Humanoid target. If a definition created from a posed skeleton reports a different target rig ID, regenerate the definition against the calibrated family, then rebake the SubScene. Existing definitions are never rewritten on import.
+
 Call `SharedFamilyControl.SetCulled(entityManager, rig, true)` to advance a shared-family rig's clip clock while holding its last pose and skin. Call it with `false` to evaluate the current clip time on the next animation update. Culling applies to shared-family rigs in both bone modes. Shape rigs keep evaluating while their Shape component is active.
 
 Other rigs
@@ -38,6 +40,8 @@ Call `RigControl.SetCulled(entityManager, rig, true)` to keep a CPU or GPU rig's
 - Transition requests made while culled wait and start on uncull.
 
 `RigControl.EnableGpuSkinning` adds the GPU pose slot to a rig from ECS code, without going through the authoring setup.
+
+For a rig that only needs a skin palette, add `CpuPaletteSampling` to sample clips and compose the skeleton in the Burst skinning job. Remove it to switch back to compute sampling. This preserves clip state and uses the same GPU skin pass in both modes. The CPU option needs no bone entities, uses a parent-first order cached per rig, and supports masks, mirroring, additive layers and inertial offsets. Rigs with `BoneEntity` or `SharedTimeline` retain their existing paths. Both paths require a compute-capable graphics device for drawing. Check performance on the target device with the same visible rigs and geometry.
 
 Use
 ---
@@ -96,7 +100,7 @@ Engines
 | skinning input | kernel pose | bone `LocalToWorld` |
 | take over a bone | no | disable `PoseDriven` or write after `CpuPoseSystem` in `PoseConstraintSystemGroup` |
 
-Both engines skin through the same vertex function.
+Both engines skin through the same vertex function. For a dispatch of at least 4,096 rigs with at most 64 bones each, the GPU can compose ancestors in doubling steps in workgroup memory. Rigs with eight bones or fewer or with live transition offsets use the direct parent walk. The 65–128 bone path still uses 64 threads on supported hardware.
 
 Transitions without transition clips
 ------------------------------------

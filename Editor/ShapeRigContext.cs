@@ -82,6 +82,9 @@ namespace SA.Editor
                     Scale = Float3.One
                 };
             }
+            var animator = family != null ? RigBuilder.RigAnimator(root) : null;
+            if (animator != null && animator.avatar != null && animator.avatar.isValid && animator.avatar.isHuman)
+                FamilyClips.ApplyAvatarCalibration(animator.avatar, skeleton, calibration);
             var identityNames = new string[count];
             for (var b = 0; b < count; b++)
                 identityNames[b] = AnimationUtility.CalculateTransformPath(skeleton[b], root) + "#" + skeleton[b].name;
